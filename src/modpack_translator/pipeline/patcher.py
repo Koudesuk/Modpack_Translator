@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import zipfile
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from modpack_translator.pipeline.jars import read_member, rewrite_jar, write_members
 from modpack_translator.pipeline.preprocessor import (
+    decode_text,
     format_snbt_lang,
     parse_json_lang,
     parse_legacy_lang,
     parse_snbt_lang,
+    read_text_file,
     replace_inline_snbt_text,
 )
 
@@ -29,14 +31,13 @@ def write_inplace_json(
     target.parent.mkdir(parents=True, exist_ok=True)
     existing: dict[str, str] = {}
     if target.exists():
-        existing = json.loads(target.read_text(encoding="utf-8"))
+        existing = json.loads(read_text_file(target))
     existing.update(translations)
     target.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 # ------------------------------------------------------------------ jar injection
 
-_JAR_SIGNATURE_SUFFIXES = (".SF", ".DSA", ".RSA", ".EC")
 _MODONOMICON_UNIFONT_PATH = "assets/modonomicon/font/include/unifont.json"
 _MODONOMICON_UNIFONT_FALLBACK = {
     "providers": [
@@ -158,13 +159,12 @@ def patch_modonomicon_unicode_fonts(game_root: Path) -> int:
 
 
 def _patch_modonomicon_unicode_font(jar_path: Path) -> bool:
+    raw = read_jar_text_or_none(jar_path, _MODONOMICON_UNIFONT_PATH)
+    if raw is None:
+        return False
     try:
-        with zipfile.ZipFile(jar_path) as zf:
-            if _MODONOMICON_UNIFONT_PATH not in zf.namelist():
-                return False
-            raw = zf.read(_MODONOMICON_UNIFONT_PATH).decode("utf-8-sig")
-            data = json.loads(raw)
-    except (zipfile.BadZipFile, OSError, UnicodeDecodeError, json.JSONDecodeError):
+        data = json.loads(raw)
+    except json.JSONDecodeError:
         return False
 
     if not _needs_modonomicon_unicode_font_patch(data):
@@ -172,7 +172,7 @@ def _patch_modonomicon_unicode_font(jar_path: Path) -> bool:
 
     payload = json.dumps(_MODONOMICON_UNIFONT_FALLBACK, ensure_ascii=False, indent=2).encode("utf-8")
     try:
-        _rewrite_jar(jar_path, {_MODONOMICON_UNIFONT_PATH: payload})
+        rewrite_jar(jar_path, {_MODONOMICON_UNIFONT_PATH: payload})   # 翻譯前的前置步驟，立刻寫
     except OSError:
         return False
     return True
@@ -185,131 +185,69 @@ def _needs_modonomicon_unicode_font_patch(data: Any) -> bool:
     return isinstance(providers, list) and not providers
 
 
+# jar 內檔案一律經 jars.py 讀寫：翻譯迴圈在 jar_session() 裡跑時，寫入會先累積、
+# 同一個 jar 只重寫一次，而且之後的讀取看得到累積中的新內容。
+
 def read_jar_json_lang(jar_path: Path, path_in_jar: str | None) -> dict[str, str]:
-    if not path_in_jar:
+    raw = read_jar_text_or_none(jar_path, path_in_jar)
+    if raw is None:
         return {}
     try:
-        with zipfile.ZipFile(jar_path) as zf:
-            if path_in_jar not in zf.namelist():
-                return {}
-            return parse_json_lang(zf.read(path_in_jar).decode("utf-8-sig"))
-    except (zipfile.BadZipFile, OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return parse_json_lang(raw)
+    except json.JSONDecodeError:
         return {}
 
 
 def read_jar_legacy_lang(jar_path: Path, path_in_jar: str | None) -> dict[str, str]:
-    if not path_in_jar:
-        return {}
-    try:
-        with zipfile.ZipFile(jar_path) as zf:
-            if path_in_jar not in zf.namelist():
-                return {}
-            return parse_legacy_lang(zf.read(path_in_jar).decode("utf-8-sig"))
-    except (zipfile.BadZipFile, OSError, UnicodeDecodeError):
-        return {}
+    raw = read_jar_text_or_none(jar_path, path_in_jar)
+    return {} if raw is None else parse_legacy_lang(raw)
 
 
 def read_jar_json_file(jar_path: Path, path_in_jar: str | None) -> dict[str, Any]:
-    if not path_in_jar:
+    raw = read_jar_text_or_none(jar_path, path_in_jar)
+    if raw is None:
         return {}
     try:
-        with zipfile.ZipFile(jar_path) as zf:
-            if path_in_jar not in zf.namelist():
-                return {}
-            data = json.loads(zf.read(path_in_jar).decode("utf-8-sig"))
-            return data if isinstance(data, dict) else {}
-    except (zipfile.BadZipFile, OSError, UnicodeDecodeError, json.JSONDecodeError):
+        data = json.loads(raw)
+    except json.JSONDecodeError:
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def write_jar_json_lang(jar_path: Path, path_in_jar: str, translations: dict[str, str]) -> None:
     existing = read_jar_json_lang(jar_path, path_in_jar)
     existing.update(translations)
     payload = json.dumps(existing, ensure_ascii=False, indent=2).encode("utf-8")
-    _rewrite_jar(jar_path, {path_in_jar: payload})
+    write_members(jar_path, {path_in_jar: payload})
 
 
 def write_jar_legacy_lang(jar_path: Path, path_in_jar: str, translations: dict[str, str]) -> None:
     existing = read_jar_legacy_lang(jar_path, path_in_jar)
     existing.update(translations)
     payload = ("\n".join(f"{k}={v}" for k, v in existing.items()) + "\n").encode("utf-8")
-    _rewrite_jar(jar_path, {path_in_jar: payload})
+    write_members(jar_path, {path_in_jar: payload})
 
 
 def write_jar_json_file(jar_path: Path, path_in_jar: str, payload: dict[str, Any]) -> None:
     raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-    _rewrite_jar(jar_path, {path_in_jar: raw})
+    write_members(jar_path, {path_in_jar: raw})
 
 
 def read_jar_text_or_none(jar_path: Path, path_in_jar: str | None) -> str | None:
-    """讀 jar 內的純文字檔；缺檔或解碼失敗回 None。
+    """讀 jar 內的純文字檔；缺檔回 None。壞位元組比照遊戲換成 �（見 decode_text）。
 
     （preprocessor 另有一個同用途但缺檔會拋例外的 read_jar_text，別搞混。）"""
     if not path_in_jar:
         return None
     try:
-        with zipfile.ZipFile(jar_path) as zf:
-            if path_in_jar not in zf.namelist():
-                return None
-            return zf.read(path_in_jar).decode("utf-8-sig")
-    except (zipfile.BadZipFile, OSError, UnicodeDecodeError):
+        raw = read_member(jar_path, path_in_jar)
+        return None if raw is None else decode_text(raw)
+    except (zipfile.BadZipFile, OSError):
         return None
 
 
 def write_jar_text(jar_path: Path, path_in_jar: str, text: str) -> None:
-    _rewrite_jar(jar_path, {path_in_jar: text.encode("utf-8")})
-
-
-def _rewrite_jar(jar_path: Path, replacements: dict[str, bytes]) -> None:
-    tmp_path = jar_path.with_name(f"{jar_path.name}.tmp")
-    try:
-        with zipfile.ZipFile(jar_path, "r") as src, zipfile.ZipFile(tmp_path, "w") as dst:
-            infos = {info.filename: info for info in src.infolist()}
-            replacement_paths = set(replacements)
-
-            # ZIP 格式允許同名 entry 重複，少數模組 jar 確實如此。src.read(name)
-            # 只會回傳最後一筆，照原樣逐項複製會把所有重複項寫成同一份內容，並在
-            # 輸出 jar 留下重複。以「最後一筆為準」去重，與 zipfile 的查表語意一致；
-            # 保持原始順序（MANIFEST 之類仍在前）。
-            last_index = {info.filename: i for i, info in enumerate(src.infolist())}
-            for i, info in enumerate(src.infolist()):
-                if info.filename in replacement_paths or _is_signature_file(info.filename):
-                    continue
-                if last_index[info.filename] != i:
-                    continue
-                dst.writestr(_clone_zip_info(info), src.read(info.filename))
-
-            for path, data in replacements.items():
-                info = _clone_zip_info(infos[path], filename=path) if path in infos else _new_zip_info(path)
-                dst.writestr(info, data)
-
-        os.replace(tmp_path, jar_path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
-
-
-def _is_signature_file(path_in_jar: str) -> bool:
-    upper = path_in_jar.upper()
-    return upper.startswith("META-INF/") and upper.endswith(_JAR_SIGNATURE_SUFFIXES)
-
-
-def _clone_zip_info(info: zipfile.ZipInfo, filename: str | None = None) -> zipfile.ZipInfo:
-    cloned = zipfile.ZipInfo(filename or info.filename, date_time=info.date_time)
-    cloned.comment = info.comment
-    cloned.extra = info.extra
-    cloned.internal_attr = info.internal_attr
-    cloned.external_attr = info.external_attr
-    cloned.create_system = info.create_system
-    cloned.compress_type = info.compress_type
-    return cloned
-
-
-def _new_zip_info(path_in_jar: str) -> zipfile.ZipInfo:
-    info = zipfile.ZipInfo(path_in_jar)
-    info.compress_type = zipfile.ZIP_DEFLATED
-    info.external_attr = 0o644 << 16
-    return info
+    write_members(jar_path, {path_in_jar: text.encode("utf-8")})
 
 
 # ------------------------------------------------------------------ in-place SNBT
@@ -317,7 +255,7 @@ def _new_zip_info(path_in_jar: str) -> zipfile.ZipInfo:
 def read_existing_snbt(path: Path) -> dict[str, str]:
     if not path.exists():
         return {}
-    return parse_snbt_lang(path.read_text(encoding="utf-8"))
+    return parse_snbt_lang(read_text_file(path))
 
 
 def write_inplace_snbt(
@@ -342,8 +280,8 @@ def write_inplace_snbt(
 
 def _read_snbt_source(source_file: Path) -> dict[str, str]:
     try:
-        return parse_snbt_lang(source_file.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
+        return parse_snbt_lang(read_text_file(source_file))
+    except OSError:
         return {}
 
 
@@ -365,7 +303,7 @@ def _ordered_snbt_lang(source_file: Path, values: dict[str, str]) -> dict[str, s
 def read_existing_bq_lang(path: Path) -> dict[str, str]:
     if not path.exists():
         return {}
-    return parse_legacy_lang(path.read_text(encoding="utf-8"))
+    return parse_legacy_lang(read_text_file(path))
 
 
 def write_inplace_bq_lang(
@@ -383,7 +321,7 @@ def write_inplace_bq_lang(
 
 
 def write_inline_snbt(source_file: Path, translations: dict[str, str]) -> None:
-    raw = source_file.read_text(encoding="utf-8")
+    raw = read_text_file(source_file)
     updated = replace_inline_snbt_text(raw, translations)
     if updated != raw:
         source_file.write_text(updated, encoding="utf-8")

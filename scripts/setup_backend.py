@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import platform
 import shutil
 import socket
 import subprocess
 import sys
-import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -17,7 +15,18 @@ from urllib.parse import urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_DIR = PROJECT_ROOT / ".runtime"
-BACKEND_JSON = RUNTIME_DIR / "backend.json"
+SRC_DIR = PROJECT_ROOT / "src"
+sys.path.insert(0, str(SRC_DIR))
+
+# 這兩個模組只用標準函式庫，套件壞掉時也 import 得到。
+from modpack_translator.model import catalog  # noqa: E402
+from modpack_translator.model.backend import (  # noqa: E402
+    BACKEND_JSON,
+    ENGINE_BINARY,
+    ENGINE_PYTHON,
+    host_port,
+    write_backend,
+)
 
 LLAMA_CPP_PYTHON_VERSION = "0.3.23"
 LLAMA_CPP_SERVER_DEPS = [
@@ -87,9 +96,15 @@ def parse_args() -> argparse.Namespace:
         help="要安裝的後端。預設為自動偵測。",
     )
     parser.add_argument(
+        "--model",
+        choices=[profile.id for profile in catalog.MODEL_PROFILES],
+        default=None,
+        help="要使用的翻譯模型。預設會列出選單讓你選；非互動式安裝時沿用上次的選擇。",
+    )
+    parser.add_argument(
         "--skip-model-download",
         action="store_true",
-        help="初始化時不要下載基礎 GGUF 模型。",
+        help="初始化時不要下載模型檔（之後可在程式的「選擇模型…」下載）。",
     )
     return parser.parse_args()
 
@@ -145,15 +160,54 @@ def command_output(cmd: list[str]) -> str:
         return ""
 
 
+def stdin_is_interactive() -> bool:
+    """有沒有真人可以回答問題。
+
+    Windows 的 NUL 裝置是「字元裝置」，isatty() 對它也回 True——自動更新正是用 NUL
+    當 stdin 在背景重跑 setup。只有真的主控台輸入才拿得到 console mode。
+    """
+    if sys.stdin is None or not sys.stdin.isatty():
+        return False
+    if platform.system().lower() != "windows":
+        return True
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+        mode = wintypes.DWORD()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def ask(prompt: str) -> str | None:
+    """讀一行輸入；沒有人能回答（stdin 已關閉）時回 None。"""
+    try:
+        return input(prompt)
+    except EOFError:
+        print()
+        return None
+
+
+def setup_script() -> str:
+    return "setup_windows.bat" if platform.system().lower() == "windows" else "./setup_unix.sh"
+
+
 def setup_command(backend: str) -> str:
-    if platform.system().lower() == "windows":
-        return f"setup_windows.bat --backend {backend}"
-    return f"./setup_unix.sh --backend {backend}"
+    return f"{setup_script()} --backend {backend}"
 
 
 def load_model_config() -> dict:
+    """讀 configs/model.yaml 的 model: 區塊第一層鍵值。
+
+    刻意不用 PyYAML：這支腳本要在套件可能壞掉的狀態下修復環境。巢狀區塊
+    （例如 remote:）不是初始化需要的設定，直接略過。
+    """
     text = (PROJECT_ROOT / "configs" / "model.yaml").read_text(encoding="utf-8")
     in_model = False
+    key_indent: int | None = None
     config: dict[str, object] = {}
     for raw_line in text.splitlines():
         line = raw_line.split("#", 1)[0].rstrip()
@@ -166,7 +220,10 @@ def load_model_config() -> dict:
             continue
         if raw_line and not raw_line.startswith(" "):
             break
-        if ":" not in line:
+        indent = len(line) - len(line.lstrip(" "))
+        if key_indent is None:
+            key_indent = indent
+        if indent != key_indent or ":" not in line:
             continue
         key, value = line.strip().split(":", 1)
         value = value.strip()
@@ -183,11 +240,6 @@ def load_model_config() -> dict:
                 except ValueError:
                     config[key] = value
     return config
-
-
-def resolve_project_path(value: str) -> Path:
-    path = Path(value).expanduser()
-    return path if path.is_absolute() else PROJECT_ROOT / path
 
 
 def detect_nvidia() -> bool:
@@ -406,11 +458,11 @@ cuDNN 不需要安裝。
 
 
 def confirm_cpu_fallback() -> bool:
-    if not sys.stdin.isatty():
+    answer = ask("是否改安裝 CPU 後端？速度會慢非常多。 [y/N]: ") if stdin_is_interactive() else None
+    if answer is None:
         print("偵測到非互動式安裝；拒絕靜默改用 CPU 後端。")
         return False
-    answer = input("是否改安裝 CPU 後端？速度會慢非常多。 [y/N]: ").strip().lower()
-    return answer in ("y", "yes")
+    return answer.strip().lower() in ("y", "yes")
 
 
 def download(url: str, dest: Path) -> None:
@@ -454,45 +506,124 @@ def install_amd_backend() -> Path:
     return find_llama_server(extract_dir)
 
 
-def resolve_base_model(cfg: dict, skip_download: bool) -> Path:
-    if cfg.get("base_gguf_path"):
-        path = resolve_project_path(cfg["base_gguf_path"])
-        if not path.exists():
-            raise FileNotFoundError(f"找不到 base_gguf_path：{path}")
-        return path
-    if skip_download:
-        return Path(cfg["base_hf_filename"])
-    print(
-        f"正在從 {cfg['base_hf_repo']} 下載基礎模型 {cfg['base_hf_filename']} "
-        "（檔案較大，首次執行才需要）..."
+def detect_vram_gb() -> float | None:
+    """NVIDIA 顯示卡記憶體（GB）；偵測不到回 None。只用來給選單建議，不影響安裝。"""
+    output = command_output(
+        ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"]
     )
-    code = (
-        "from huggingface_hub import hf_hub_download; "
-        f"print(hf_hub_download(repo_id={cfg['base_hf_repo']!r}, "
-        f"filename={cfg['base_hf_filename']!r}))"
-    )
-    try:
-        return Path(run_capture([sys.executable, "-c", code]).splitlines()[-1])
-    except subprocess.CalledProcessError:
-        print("偵測到 HuggingFace/PyYAML 匯入失敗，正在修復套件...")
-        run(["uv", "pip", "install", "--force-reinstall", "pyyaml>=6.0", "huggingface-hub>=0.23.0"])
-        return Path(run_capture([sys.executable, "-c", code]).splitlines()[-1])
+    values = [int(part) for part in output.split() if part.strip().isdigit()]
+    return max(values) / 1024 if values else None
 
 
-def resolve_lora(cfg: dict) -> Path:
-    path = resolve_project_path(cfg["lora_gguf_path"])
-    if not path.exists():
-        raise FileNotFoundError(f"找不到 LoRA 適配器：{path}")
-    return path
+def recommended_profile(vram_gb: float | None) -> catalog.ModelProfile:
+    """顯示卡記憶體放得下的模型裡挑最後一個（清單越後面品質越好）。"""
+    best = catalog.MODEL_PROFILES[0]
+    if vram_gb is None:
+        return best
+    for profile in catalog.MODEL_PROFILES:
+        if profile.vram_gb <= vram_gb + 0.5:      # 12 GB 卡實際回報約 11.99 GB
+            best = profile
+    return best
 
 
-def server_host_port(server_url: str) -> tuple[str, int]:
-    parsed = urlparse(server_url)
-    return parsed.hostname or "127.0.0.1", parsed.port or 8080
+def prompt_model(current: catalog.ModelProfile) -> catalog.ModelProfile:
+    profiles = catalog.MODEL_PROFILES
+    vram = detect_vram_gb()
+    suggestion = recommended_profile(vram)
+    print("\n請選擇要使用的翻譯模型（之後也可以在程式的「選擇模型…」切換或下載其他模型）：\n")
+    for index, profile in enumerate(profiles, start=1):
+        tags = []
+        if profile.id == current.id:
+            tags.append("目前使用")
+        if catalog.is_downloaded(profile):
+            tags.append("已下載")
+        suffix = f"（{'、'.join(tags)}）" if tags else ""
+        lines = catalog.describe(profile).splitlines()
+        print(f"  [{index}] {lines[0]}{suffix}")
+        for line in lines[1:]:
+            print(f"      {line}")
+        print()
+    if vram is not None:
+        print(f"偵測到顯示卡記憶體約 {vram:.0f} GB，建議選擇：{suggestion.name}")
+    else:
+        print("沒有偵測到 NVIDIA 顯示卡；AMD 顯示卡請參考上方的建議顯示卡記憶體，沒有獨立顯示卡請選 [1]。")
+
+    # 直接按 Enter：第一次安裝選建議的模型；選過模型、或從舊版升上來本機已經有模型的人
+    # 沿用目前的——按一下 Enter 就多下載好幾 GB、舊的翻譯快取也用不到，不是他們要的。
+    keep_current = catalog.has_saved_selection() or catalog.is_downloaded(current)
+    default = current if keep_current else suggestion
+    default_index = profiles.index(default) + 1
+    while True:
+        answer = ask(f"請輸入編號後按 Enter [直接按 Enter = {default_index}]：")
+        if answer is None:                      # 沒有人能回答：沿用目前的選擇
+            return current
+        answer = answer.strip()
+        if not answer:
+            return default
+        if answer.isdigit() and 1 <= int(answer) <= len(profiles):
+            return profiles[int(answer) - 1]
+        print(f"請輸入 1 到 {len(profiles)} 之間的數字。")
+
+
+def choose_model(requested: str | None) -> catalog.ModelProfile:
+    """--model 指定 > 互動選單 > 上次的選擇 > 預設模型。
+
+    自動更新會在看不到的視窗裡重跑本腳本，那時沒有人能回答選單，所以非互動式
+    一律沿用上次的選擇（從舊版升上來、沒有紀錄的人＝原本就在用的預設模型）。
+    """
+    if requested:
+        return catalog.get_profile(requested)
+    current = catalog.selected_profile()
+    if not stdin_is_interactive():
+        print(f"非互動式安裝，沿用翻譯模型：{current.name}")
+        return current
+    return prompt_model(current)
+
+
+# 與 setup_windows.bat／setup_unix.sh 裝套件的參數相同：版本照 uv.lock，不動已裝好的
+# llama-cpp-python（CUDA 版是另外裝的）。
+_SYNC_COMMAND = ["uv", "sync", "--managed-python", "--python", "3.12", "--inexact",
+                 "--no-install-package", "llama-cpp-python"]
+
+
+def _download_packages_ok() -> bool:
+    """下載要用的 HuggingFace／PyYAML 套件載入得了嗎（少數電腦上這兩個套件會壞掉）。"""
+    check = [sys.executable, "-c", "import yaml, huggingface_hub"]
+    return subprocess.run(check, cwd=PROJECT_ROOT, capture_output=True).returncode == 0
+
+
+def download_model(profile: catalog.ModelProfile, cfg: dict) -> None:
+    """在子行程下載所選模型。
+
+    只有套件真的載入不了才重裝，而且照 uv.lock 的版本。以前是下載一失敗就不分原因
+    重裝、也不鎖版本：網路斷線或 LoRA 還沒上傳都會把 huggingface-hub 升到新的大版本，
+    重試照樣失敗，最後丟兩層 traceback 給使用者。下載本身失敗就講清楚怎麼辦後結束。
+    """
+    if catalog.is_downloaded(profile, str(cfg.get("base_gguf_path") or "")):
+        print(f"翻譯模型「{profile.name}」已在本機，不需下載。")
+        return
+    if not _download_packages_ok():
+        print("HuggingFace／PyYAML 套件載入失敗，正在依 uv.lock 的版本重新安裝...")
+        run([*_SYNC_COMMAND, "--reinstall-package", "pyyaml", "--reinstall-package", "huggingface-hub"])
+    print(f"正在下載翻譯模型「{profile.name}」（約 {profile.download_gb:g} GB，下載過的檔案會略過）...")
+    command = [
+        sys.executable, "-m", "modpack_translator.model.download", profile.id,
+        "--local-base", str(cfg.get("base_gguf_path") or ""),
+    ]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+        part for part in (str(SRC_DIR), os.environ.get("PYTHONPATH", "")) if part
+    )}
+    if subprocess.run(command, cwd=PROJECT_ROOT, env=env).returncode != 0:
+        raise SystemExit(
+            f"\n翻譯模型「{profile.name}」下載失敗（原因見上方）。\n"
+            "請確認網路連線後重新執行初始化：下載完成的檔案會略過，基礎模型也會從中斷處繼續下載。\n"
+            f"若想先完成其他安裝，可以執行 {setup_script()} --skip-model-download，"
+            "之後再到程式的「選擇模型…」下載。"
+        )
 
 
 def ensure_server_port_free(cfg: dict) -> None:
-    host, port = server_host_port(cfg["server_url"])
+    host, port = host_port(cfg["server_url"])
     try:
         with socket.create_connection((host, port), timeout=1):
             raise RuntimeError(
@@ -503,127 +634,60 @@ def ensure_server_port_free(cfg: dict) -> None:
         return
 
 
-def python_server_command(cfg: dict, base_model: Path, lora: Path, gpu_layers: int) -> list[str]:
-    host, port = server_host_port(cfg["server_url"])
-    return [
-        sys.executable,
-        "-m",
-        "llama_cpp.server",
-        "--model",
-        str(base_model),
-        "--lora_path",
-        str(lora),
-        "--n_gpu_layers",
-        str(gpu_layers),
-        "--n_ctx",
-        str(cfg["n_ctx"]),
-        "--use_mlock",
-        "false",
-        "--host",
-        host,
-        "--port",
-        str(port),
-    ]
+def install_backend(backend: str, requested_backend: str, cfg: dict) -> tuple[str, str, Path, int]:
+    """安裝並驗證推理後端，回傳 (後端, 引擎, 執行檔, GPU 層數)。"""
+    gpu_layers = int(cfg["n_gpu_layers"])
+    if backend == "amd":
+        return backend, ENGINE_BINARY, install_amd_backend(), gpu_layers
+    if backend == "cpu":
+        return backend, ENGINE_BINARY, install_cpu_backend(), 0
 
-
-def binary_server_command(
-    server: Path,
-    cfg: dict,
-    base_model: Path,
-    lora: Path,
-    gpu_layers: int | None = None,
-) -> list[str]:
-    """組出 llama-server binary 的啟動指令。
-
-    `gpu_layers` 傳 0 代表純 CPU；留空則沿用設定檔（GPU 後端用）。CPU 後端一併把
-    flash attention 交給 auto——CPU 上強制開啟只會多一個失敗點。
-    """
-    host, port = server_host_port(cfg["server_url"])
-    if gpu_layers is None:
-        gpu_layers = int(cfg["n_gpu_layers"])
-    layers = "99" if gpu_layers < 0 else str(gpu_layers)
-    command = [
-        str(server),
-        "-m",
-        str(base_model),
-        "-c",
-        str(cfg["n_ctx"]),
-        "-ngl",
-        layers,
-        "-fa",
-        "auto" if layers == "0" else "on",
-        "--host",
-        host,
-        "--port",
-        str(port),
-    ]
-    if float(cfg["lora_scale"]) == 1.0:
-        command.extend(["--lora", str(lora)])
-    else:
-        command.extend(["--lora-scaled", str(lora), str(cfg["lora_scale"])])
-    return command
-
-
-def write_backend_config(backend: str, command: list[str], cfg: dict, base_model: Path) -> None:
-    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "backend": backend,
-        "server_url": cfg["server_url"],
-        "server_api_key": cfg["server_api_key"],
-        "server_model": Path(base_model).name,
-        "server_command": command,
-        "created_at": int(time.time()),
-    }
-    BACKEND_JSON.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    print(f"已寫入後端設定：{BACKEND_JSON}")
+    try:
+        install_cuda_backend()
+        validate_python_backend()
+        return backend, ENGINE_PYTHON, Path(sys.executable), gpu_layers
+    except CudaDependencyError as exc:
+        print(exc)
+        failure = exc
+    except (subprocess.CalledProcessError, RuntimeError) as exc:
+        print(explain_cuda_failure(exc))
+        failure = exc
+    if requested_backend == "cuda" or not confirm_cpu_fallback():
+        raise SystemExit(
+            "GPU 後端安裝失敗。請先修復上方 CUDA 安裝問題；"
+            f"若接受較慢的 CPU 翻譯，請重新執行 {setup_command('cpu')}。"
+        ) from failure
+    print("使用者已同意改用 CPU 後端。正在安裝 CPU backend...")
+    return "cpu", ENGINE_BINARY, install_cpu_backend(), 0
 
 
 def main() -> None:
+    # 輸出導到檔案或管線（自動更新在背景重跑）時也逐行送出，訊息才不會跟子行程的錯誤排錯順序。
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
     args = parse_args()
     cfg = load_model_config()
     ensure_server_port_free(cfg)
-    requested_backend = args.backend
+
+    # 1. 選模型 → 2. 下載所選模型 → 3. 偵測硬體、安裝並驗證後端
+    profile = choose_model(args.model)
+    print(f"選擇的翻譯模型：{profile.name}")
+    if args.skip_model_download:
+        print("已略過模型下載；之後可在程式的「選擇模型…」下載。")
+    else:
+        download_model(profile, cfg)
+    catalog.save_selected_model(profile.id)
+
     backend = select_backend(args.backend)
     print(f"選擇的後端：{backend}")
+    backend, engine, executable, gpu_layers = install_backend(backend, args.backend, cfg)
 
-    base_model = resolve_base_model(cfg, args.skip_model_download)
-    lora = resolve_lora(cfg)
-
-    if backend == "cuda":
-        try:
-            install_cuda_backend()
-            validate_python_backend()
-            command = python_server_command(cfg, base_model, lora, int(cfg["n_gpu_layers"]))
-        except CudaDependencyError as exc:
-            print(exc)
-            if requested_backend == "cuda" or not confirm_cpu_fallback():
-                raise SystemExit(
-                    "GPU 後端安裝失敗。請先修復上方 CUDA 安裝問題；"
-                    f"若接受較慢的 CPU 翻譯，請重新執行 {setup_command('cpu')}。"
-                ) from exc
-            print("使用者已同意改用 CPU 後端。正在安裝 CPU backend...")
-            server = install_cpu_backend()
-            backend = "cpu"
-            command = binary_server_command(server, cfg, base_model, lora, gpu_layers=0)
-        except (subprocess.CalledProcessError, RuntimeError) as exc:
-            print(explain_cuda_failure(exc))
-            if requested_backend == "cuda" or not confirm_cpu_fallback():
-                raise SystemExit(
-                    "GPU 後端安裝失敗。請先修復上方 CUDA 安裝問題；"
-                    f"若接受較慢的 CPU 翻譯，請重新執行 {setup_command('cpu')}。"
-                ) from exc
-            print("使用者已同意改用 CPU 後端。正在安裝 CPU backend...")
-            server = install_cpu_backend()
-            backend = "cpu"
-            command = binary_server_command(server, cfg, base_model, lora, gpu_layers=0)
-    elif backend == "amd":
-        server = install_amd_backend()
-        command = binary_server_command(server, cfg, base_model, lora)
-    else:
-        server = install_cpu_backend()
-        command = binary_server_command(server, cfg, base_model, lora, gpu_layers=0)
-
-    write_backend_config(backend, command, cfg, base_model)
+    write_backend(
+        backend, engine, executable, gpu_layers,
+        server_url=str(cfg["server_url"]),
+        server_api_key=str(cfg["server_api_key"]),
+    )
+    print(f"已寫入後端設定：{BACKEND_JSON}")
     print("後端初始化完成。正常啟動程式即可，程式會自動啟動本機模型服務。")
 
 

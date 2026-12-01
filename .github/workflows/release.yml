@@ -84,6 +84,15 @@ jobs:
             "src/modpack_translator/pipeline/glossary.py",
             "src/modpack_translator/pipeline/guide_md.py",
             "src/modpack_translator/pipeline/citadel_book.py",
+            "src/modpack_translator/pipeline/jars.py",
+            "src/modpack_translator/model/catalog.py",
+            "src/modpack_translator/model/backend.py",
+            "src/modpack_translator/model/download.py",
+            "src/modpack_translator/gui/model_dialog.py",
+            "src/modpack_translator/gui/cloud_dialog.py",
+            "src/modpack_translator/model/cloud.py",
+            "src/modpack_translator/model/orcarouter.py",
+            "src/modpack_translator/pipeline/batch.py",
             "tests/test_failed_items.py"
           )) {
             if (-not (Test-Path $f)) { $missing += $f }
@@ -99,6 +108,33 @@ jobs:
           uv run --locked python -m unittest discover -s tests -v
           if ($LASTEXITCODE -ne 0) { throw "Regression tests failed." }
 
+      # LoRA 適配器不進 zip，改成各自上傳為 release 附件，程式在「選擇模型…」或
+      # setup 時才按需下載。這裡確認 catalog 列出的每個適配器都真的在（不是 Git LFS
+      # 指標檔）且 sha256 與 catalog 一致——否則使用者會下載到一個缺檔的版本。
+      - name: Verify LoRA adapters match the model catalog
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "src"
+          # 寫到 RUNNER_TEMP 再執行：避開多行 -c 參數的引號跳脫，也不會被打包進 zip。
+          $script = Join-Path $env:RUNNER_TEMP "verify_lora.py"
+          @'
+          import hashlib, sys
+          from modpack_translator.model import catalog
+          bad = []
+          for p in catalog.MODEL_PROFILES:
+              if not catalog.lora_ready(p):
+                  bad.append(f"{p.lora_file}: missing or a Git LFS pointer")
+                  continue
+              sha = hashlib.sha256(p.lora_path.read_bytes()).hexdigest()
+              if sha != p.lora_sha256:
+                  bad.append(f"{p.lora_file}: sha256 {sha} != catalog {p.lora_sha256}")
+          if bad:
+              sys.exit("\n".join(bad))
+          print("LoRA adapters OK:", ", ".join(p.lora_file for p in catalog.MODEL_PROFILES))
+          '@ | Set-Content -Path $script -Encoding utf8
+          uv run --locked python $script
+          if ($LASTEXITCODE -ne 0) { throw "LoRA adapters do not match src/modpack_translator/model/catalog.py." }
+
       - name: Build Windows launcher
         shell: powershell
         run: |
@@ -112,10 +148,11 @@ jobs:
           $stage = Join-Path $dist "Modpack_Translator-$tag"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
+          # adapter/ 另外上傳成 release 附件，按需下載；不放進 zip。
           $excludeDirs = @(
             ".git", ".github", ".venv", ".runtime", "__pycache__",
             "outputs", "Failed Items", "mods_bak", "quests_bak", "data_bak",
-            "data", "logs", "dist", "build", "wheels"
+            "data", "logs", "dist", "build", "wheels", "adapter"
           )
           $excludeFiles = @("*.pyc", "*.pyo", "*.log", ".env", ".env.*")
 
@@ -148,3 +185,4 @@ jobs:
           files: |
             dist/Modpack_Translator-${{ steps.version.outputs.tag }}.zip
             dist/Modpack_Translator-${{ steps.version.outputs.tag }}.zip.sha256
+            adapter/*.gguf

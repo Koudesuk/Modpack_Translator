@@ -28,6 +28,25 @@ _lock = threading.Lock()
 _handle: IO[str] | None = None
 _path: Path | None = None
 
+# 不得出現在紀錄裡的字串（雲端 API Key）。遮蔽放在唯一的寫檔出口 _write_locked，
+# 不靠每個呼叫端記得處理：例外訊息、traceback、服務商回傳的錯誤內容都可能夾帶金鑰。
+_secrets: set[str] = set()
+_REDACTED = "[API Key 已遮蔽]"
+
+
+def add_secret(value: str | None) -> None:
+    """登記一個不得寫進紀錄的字串。太短的不收：遮蔽兩三個字只會誤傷正常內容。"""
+    value = (value or "").strip()
+    if len(value) >= 8:
+        _secrets.add(value)
+
+
+def redact(text: str) -> str:
+    """把登記過的字串換成遮蔽標記。GUI 的輸出面板與錯誤對話框也要先過這一關。"""
+    for secret in tuple(_secrets):      # 複製一份：其他執行緒可能同時在登記
+        text = text.replace(secret, _REDACTED)
+    return text
+
 
 def path() -> Path | None:
     """目前的紀錄檔位置；尚未開始則為 None。"""
@@ -224,7 +243,7 @@ def _write_locked(text: str) -> None:
     if _handle is None:
         return
     try:
-        _handle.write(text)
+        _handle.write(redact(text))
         _handle.flush()
     except Exception:
         _close_locked()

@@ -1,9 +1,10 @@
-# Minecraft Modpack Translator v1.5.5
+# Minecraft Modpack Translator v1.6.0
 
 **Language / 語言：** English | [繁體中文](README_zh.md)
 
 [![Downloads](https://img.shields.io/github/downloads/Koudesuk/Modpack_Translator/total?label=downloads&color=brightgreen)](https://github.com/Koudesuk/Modpack_Translator/releases)
 [![Ko-fi](https://img.shields.io/badge/Support%20me%20on-Ko--fi-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/koudesuk)
+[![Powered by OrcaRouter](https://img.shields.io/badge/Powered_by-OrcaRouter-2563eb)](https://www.orcarouter.ai/ref/ref_43a2c289f37ca6d89d99)
 
 ---
 
@@ -11,12 +12,22 @@ A tool that automatically translates Minecraft modpacks from English (`en_us`) t
 
 ---
 
-## What's New in v1.5.5
+## What's New in v1.6.0
 
 | Feature | Description |
 |---|---|
-| **Share one translation with friends** | New "匯出翻譯…" (Export) and "匯入翻譯…" (Import) buttons below the modpack folder. When a group plays the same modpack, only the person with the best PC has to translate: export a single zip translation pack and send it; everyone else selects their own modpack folder and imports it. Importing never starts the model and needs no GPU, and nobody has to dig translated files out of jars and quest folders by hand. Setup still downloads the base model on first install; if you only import, you can delete the model afterwards |
-| **Packs carry translations, not files** | A pack stores the translation memory (cache plus manual corrections, keyed by source text) instead of copies of translated jars and quest files. The importer rescans its own modpack and writes every string through the same writers a normal run uses, so no file type can be forgotten, jar file names don't have to match, and quest files are never overwritten with someone else's version. Text that is already Chinese is left alone, originals are backed up first, and strings the pack doesn't cover stay English and appear under "失敗項目…" |
+| **New Gemma 4 12B translation model** | Alongside the original Gemma 4 E4B, Google's quantization-aware-trained Gemma 4 12B QAT (Q4_0) is now available. On official Minecraft strings neither model was trained on, 12B translates more naturally (about 8 chrF points higher), at the cost of roughly 1.5× the time per string and about 8 GB of GPU memory (with everyday apps also using the GPU, a 12 GB+ GPU is recommended). See [Choosing a translation model](#choosing-a-translation-model) |
+| **"選擇模型…" (Choose model)** | The LoRA adapter and base model fields in the main window are replaced by a single "選擇模型…" button: hover a model to see its pros and cons, click a model that isn't downloaded yet to download it, and switch once it's ready. The base model and LoRA adapter are paired automatically, so they can no longer be mismatched |
+| **Cloud models (bring your own API key, you pay)** | "雲端模型" is now the last entry in "選擇模型…": translate through any OpenAI-compatible service with your own API key (left-click to switch to it, right-click for settings). OrcaRouter is recommended: one click signs you in and fetches an API key, and five recommended models are listed with their pros, cons and rough cost. The API key stays in the local `.env` and never goes into the run log. See "Cloud models" below |
+| **Cloud batch translation** | Cloud services usually limit requests per minute and per day, so cloud models send 100 strings per request by default: a large pack with 165,000 strings to translate needs about 1,700 requests instead of 165,000. Every string is still checked on its own, and failures are retried together after the whole pack is done |
+| **Cloud-only error handling** | Retries, fails just one string, or stops the run depending on the error; handles HTTP 429 / Retry-After automatically, with an optional requests-per-minute cap; turns off thinking on reasoning models; when a daily usage limit is hit, pauses and tells you when you can continue, with everything translated so far kept in the cache |
+| **Pick the model during setup** | Setup first lists the models (with Traditional Chinese descriptions and a suggestion based on your GPU memory), downloads only the one you pick, and installs and tests the backend last. Auto-update shows no menu and keeps your last choice; if you only import translation packs, add `--skip-model-download` and no model is downloaded at all |
+| **Models download on demand** | The LoRA adapters are no longer packed into the Release ZIP; each is a separate Release asset, downloaded only for the model you use and verified after download. Adding models no longer makes the ZIP bigger |
+| **Translation cache per model** | Each model reuses only its own translations, so switching to 12B never picks up old E4B output; switching to a model with no cache yet first warns that translating will take longer. The existing cache belongs to E4B and needs no migration |
+| **Official terms updated to 26.3** | The built-in official Traditional Chinese names grew from 1,945 to 2,241, covering up to the latest release, Minecraft 26.3 (e.g. Packed Ice = 積冰) |
+| **One huge string no longer sinks a whole file** | A source string too long for the model's context is now translated in pieces split at line breaks, markup, or sentence ends; one that cannot be split stays in English while the rest of the file is translated as usual |
+| **Much faster scanning and writing for large modpacks** | Each jar is opened once and rewritten once. On a modpack of about 370 mods with 2,131 files to translate, scanning dropped from 1–2 minutes to about 10 seconds, and writing changed from "rewrite the whole jar after every page" to one rewrite per jar (PneumaticCraft: 232 rewrites → 1). Importing translation packs benefits the most |
+| **Nothing is lost if translation is killed midway** | Every string the model finishes is written to a journal on disk immediately. Whether the app is ended from Task Manager, the power goes out, or it crashes, the next run applies those strings from the cache without asking the model again. The cache file itself is now written to a temporary file and swapped in, so an interrupted save can no longer corrupt it |
 
 ---
 
@@ -25,11 +36,11 @@ A tool that automatically translates Minecraft modpacks from English (`en_us`) t
 | Requirement | Version | Notes |
 |---|---|---|
 | [Git](https://git-scm.com/downloads) | any | Required to clone the repo |
-| [Git LFS](https://git-lfs.com) | any | **Required** — the LoRA adapter (~66 MB) is stored via LFS |
+| [Git LFS](https://git-lfs.com) | any | Optional — fetches the LoRA adapters together with a clone; without it the app downloads them from the GitHub Release |
 | [uv](https://docs.astral.sh/uv/) | latest | Installs and manages this project's Python runtime |
 | GPU (optional) | NVIDIA CUDA or supported AMD ROCm | Strongly recommended; CPU works but is very slow |
 | [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) | 12.4 or newer | **Required for NVIDIA CUDA backend**; Game Ready/Studio Driver alone is not enough. cuDNN is not required |
-| Free disk space | ~6 GB | ~66 MB for adapter (LFS) + ~5 GB for base model (auto-download) |
+| Free disk space | ~6–8 GB | Downloaded for the model you pick: ~5 GB for E4B, ~7 GB for 12B (base model + LoRA adapter) |
 
 ---
 
@@ -49,9 +60,9 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-### Step 2 — Install Git LFS
+### Step 2 — Install Git LFS (optional)
 
-The LoRA adapter is stored in Git LFS. Install it before cloning:
+The LoRA adapters are stored in Git LFS. With Git LFS installed before cloning, they come down with the clone; without it, setup or the GUI's "選擇模型…" (Choose model) downloads the adapter your chosen model needs from the GitHub Release. Users of the Release ZIP can skip this step.
 
 **Windows:** Download the installer from [git-lfs.com](https://git-lfs.com), or:
 ```powershell
@@ -80,16 +91,7 @@ git clone <repository-url>
 cd Modpack_Translator
 ```
 
-Git LFS will automatically download the adapter during clone. Verify it downloaded correctly — the file should be **~66 MB**, not a few hundred bytes:
-
-```bash
-# Should print ~66 MB
-ls -lh adapter/minecraft_translator_gemma4_e4b_lora.gguf   # macOS/Linux
-dir adapter\minecraft_translator_gemma4_e4b_lora.gguf       # Windows
-
-# If the file is tiny (a pointer file), run:
-git lfs pull
-```
+With Git LFS installed, the clone also fetches the adapters in `adapter/` (~66 MB for E4B, ~131 MB for 12B). Without Git LFS you only get pointer files of a few hundred bytes; the app treats those as "not downloaded" and fetches the real files from the GitHub Release when needed. You can also run `git lfs pull` yourself.
 
 ### NVIDIA GPU users — Install CUDA Toolkit
 
@@ -105,16 +107,22 @@ cuDNN is **not** required.
 
 ### Step 4 — Run the backend setup
 
-The setup script installs uv-managed CPython 3.12, creates `.venv/`, detects your hardware, installs the matching local inference backend, downloads the base model, and writes `.runtime/backend.json`. Users do not need to install Python separately.
+The setup script installs uv-managed CPython 3.12, creates `.venv/`, and then:
 
-> **Only importing a friend's translation pack?** Installation is exactly the same, and the first setup run still downloads the ~5 GB base model. Importing never uses it, so you can delete it once setup has finished without affecting imports — see [Sharing translations](#sharing-translations).
+1. **Lets you choose the translation model** — it lists the available models with their translation quality, speed, recommended GPU memory, and pros and cons, and suggests one based on the GPU memory it detects. Type a number and press Enter. Pressing Enter alone picks the suggested model on a first install; when you rerun setup later (or upgrade from an older version that already has a model), it keeps the current model.
+2. **Downloads the chosen model only** — the base model from HuggingFace and the LoRA adapter from the GitHub Release; files already on disk are skipped.
+3. **Detects your hardware, installs and validates the local inference backend**, and writes `.runtime/backend.json`.
+
+Users do not need to install Python separately. To switch models later you don't need to re-run setup — use "選擇模型…" in the GUI, see [Choosing a translation model](#choosing-a-translation-model). Auto-update re-runs setup in the background; it shows no menu then and keeps the model you chose last.
+
+> **Only importing a friend's translation pack?** Run `setup_windows.bat --skip-model-download` (macOS / Linux: `./setup_unix.sh --skip-model-download`) and no model is downloaded at all. Importing never uses the model — see [Sharing translations](#sharing-translations). If you later want to translate yourself, download a model from "選擇模型…".
 
 **Windows:**
 ```bat
 setup_windows.bat
 ```
 
-After setup, Windows builds a versioned launcher such as `模組包翻譯器v1.5.5.exe` in the project folder. Double-click it to start the app without opening a terminal. If the launcher is missing, run setup again or build it manually:
+After setup, Windows builds a versioned launcher such as `模組包翻譯器v1.6.0.exe` in the project folder. Double-click it to start the app without opening a terminal. If the launcher is missing, run setup again or build it manually:
 
 ```bat
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_windows_launcher.ps1
@@ -157,9 +165,17 @@ setup_windows.bat --backend cpu
 ./setup_unix.sh --backend cpu
 ```
 
+You can also pick the translation model directly (no menu), or skip the model download:
+
+```bat
+setup_windows.bat --model gemma4-e4b
+setup_windows.bat --model gemma4-12b-qat
+setup_windows.bat --skip-model-download
+```
+
 The application talks to the model through an OpenAI-compatible local HTTP API. You can also start your own compatible server and set `LLAMA_SERVER_URL`, for example `http://127.0.0.1:8080/v1`.
 
-If you change the base model, LoRA adapter, context size, GPU layer count, or backend type in `configs/model.yaml`, run the setup script again so `.runtime/backend.json` is regenerated.
+Switch the translation model with "選擇模型…" in the GUI — no setup re-run needed. The context size (`n_ctx`) in `configs/model.yaml` is read each time the model server starts, so a change takes effect on the next translation run. Only a GPU layer count or backend type change requires re-running setup so `.runtime/backend.json` is regenerated.
 
 ---
 
@@ -169,12 +185,10 @@ If you change the base model, LoRA adapter, context size, GPU layer count, or ba
 
 ```yaml
 model:
-  base_gguf_path: ""                              # Leave blank to auto-download
-  base_hf_repo: "unsloth/gemma-4-E4B-it-GGUF"
-  base_hf_filename: "gemma-4-E4B-it-Q4_K_M.gguf"
-  lora_gguf_path: "adapter/minecraft_translator_gemma4_e4b_lora.gguf"
+  provider: "local"      # local = on-device model; openai_compatible = cloud model (a choice made in the GUI takes precedence)
+  base_gguf_path: ""     # Fallback if the download fails: a manually downloaded base model (file name must match the chosen model)
   lora_scale: 1.0
-  n_gpu_layers: -1     # -1 = all GPU, 0 = CPU only
+  n_gpu_layers: -1       # -1 = all GPU, 0 = CPU only
   n_ctx: 2048
   max_tokens: 512
   temperature: 0.05
@@ -185,7 +199,64 @@ model:
   server_model: "local-model"
   auto_start_server: true
   server_ready_timeout: 600
+  remote:                # used when provider is openai_compatible
+    base_url: "https://api.orcarouter.ai/v1"   # OrcaRouter by default; any OpenAI-compatible endpoint works
+    model: ""
+    api_key_env: "MODPACK_TRANSLATOR_API_KEY"
+    timeout: 120
+    max_concurrency: 4
+    max_retries: 8
+    batch_size: 100
+    rpm: 0
 ```
+
+Which base model and LoRA adapter to use is not set here; it is decided by "選擇模型…" or the setup script (the choice is stored in `.runtime/selected_model.json`). The list of available models lives in `src/modpack_translator/model/catalog.py`; adding a model means adding one entry there.
+
+#### Cloud models (bring your own API key; you pay for usage)
+
+[OrcaRouter](https://www.orcarouter.ai/ref/ref_43a2c289f37ca6d89d99) is the recommended provider: one API key gives you hundreds of models through an OpenAI-compatible API, and the settings dialog can fetch the key for you with one click. The endpoint is not locked; you can switch to any OpenAI-compatible service.
+
+1. Click "選擇模型…" and **right-click** "雲端模型" (cloud model) at the bottom of the list to open its settings.
+   - Click "**使用 OrcaRouter 登入並取得 API Key**" (sign in with OrcaRouter). Your browser opens OrcaRouter's consent page. Sign in (or sign up) and click Approve, and the translator receives and stores the API key automatically. The consent page is valid for 10 minutes. You can also create a key on the OrcaRouter website and paste it in.
+   - The endpoint defaults to `https://api.orcarouter.ai/v1` and can be changed.
+   - Pick a model from the recommended list (hover over a model in the list to see its pros, cons, and cost) or type any other model name. There is no default model.
+   - You can also set Max Concurrency and Max Retries.
+2. **Left-click** "雲端模型" to switch to it. If the settings are still incomplete (for example on first use), left-clicking opens the settings first and switches once they are saved.
+
+The recommended models are suggestions, not a restriction. Prices are OrcaRouter's list prices as of 2026-12, per million tokens. The cost per 10,000 strings is a generous rough estimate for the default batch translation, assuming about 50 input and 30 output tokens per string, and excludes reasoning tokens. With one string per request the system prompt is resent for every string, which costs about 3.5 times as much.
+
+| Model | Input / output price | Rough cost per 10k strings | Notes |
+|---|---|---|---|
+| `google/gemini-4-carbon` | US$4 / US$20 | about US$8 | Large multimodal model; thinks first (set to low) |
+| `anthropic/claude-opus-5.5` | US$4 / US$20 | about US$8 | Flagship model; reasoning off |
+| `anthropic/claude-sonnet-5.5` | US$2 / US$10 | about US$4 + reasoning | Reasoning cannot be turned off (set to low), so the real cost is higher |
+| `google/gemini-3.8-flash` | US$0.75 / US$3.75 | about US$1.5 | Cheapest, speed-oriented; thinks first (set to low) |
+| `openai/gpt-6.1-terra` | US$1 / US$5 | about US$2 | Reasoning can be fully off; does not accept temperature |
+
+Settings are stored in `.env` in the project root. That file is gitignored and kept by auto-update. The OrcaRouter API key is stored as `ORCA_KEY` and keys for other endpoints as `MODPACK_TRANSLATOR_API_KEY`, so switching between them does not require re-entering a key. The API key never goes into the run log: any occurrence of it in the log or the on-screen output is masked. Only the endpoint, model name, concurrency, retry count, batch size and RPM are recorded. Each cloud model has its own translation cache. Caching, the glossary, placeholder validation, retries, and failed items work the same as with the local model.
+
+- **Max Concurrency** (default 4, range 1–32) is how many translation requests are in flight at once. A higher value is faster but more likely to hit the provider's rate limit. The local model always translates one string at a time and ignores this setting.
+- **Max Retries** (default 8, range 0–20) is how many times one string is retried after a transient error. The wait before each retry is 2, 4, 8, … seconds, up to 60 seconds.
+- **Batch Size** (default 100, range 1–500) is how many strings go into one request. Cloud services usually limit you by request count (free models often allow about 10 requests a minute and 50 a day), not by context length. So the app first collects every untranslated string in the pack, removes duplicates, and sends them in batches in their original order (strings from the same mod stay together, which gives the model context). Results go into the cache, and the normal file-by-file pass then picks them up. For a large pack with 217,000 strings, about 165,000 unique strings need the model: one request per string would take 165,000 requests, while batches of 100 take about 1,700. Batching does not lower the bar:
+  - Every string in a reply goes through exactly the same checks as a single translation (placeholders, formatting codes, line breaks, completeness, glossary). Nothing that fails reaches the cache or the files.
+  - Strings that fail are set aside and retried together in batches after the whole pack is done, with temperature raised 0.2 → 0.5 → 0.7. A string the model copies unchanged stays in English and is not retried, as before. Long texts that fail every round are split and translated piece by piece as before; anything else goes into Failed Items.
+  - If a whole batch is unusable (rejected, cut off, or not JSON), it is split in half and resent, which isolates the bad string instead of losing the batch.
+  - Long texts such as guide pages get smaller batches automatically (at most about 8,000 source characters per batch).
+  - The startup test sends a two-string batch. If the model does not answer in the batch format, the app falls back to one string per request. Setting the batch size to 1 does the same. The local model always translates one string at a time.
+- **RPM** (default unlimited) is the most requests to send per minute. Enter your provider's rate limit and the app queues requests itself instead of hitting HTTP 429 and wasting requests.
+- **Usage limits**: if the service asks for a wait longer than 10 minutes (for example, the daily request quota is used up), translation pauses and a notice says roughly when you can continue. The taskbar icon also flashes if the window is in the background. Everything translated so far is in the cache, so pressing Start Translation after that time only sends what is left.
+- **HTTP 429 / Retry-After handling**: when the service returns 429 or sends a `Retry-After` / `retry-after-ms` header, the app waits as long as the service asks, and **all in-flight requests pause together** instead of each hitting the limit again. If the service asks for a wait longer than 10 minutes (for example, a daily quota is used up), the whole run stops.
+- **Thinking is turned off automatically**: reasoning tokens count toward `max_tokens` and are billed as output, so a model that spends its budget thinking never writes the translation. The startup test request also turns thinking off. Recommended models use their own verified parameters. For any other model the app tries `reasoning_effort: "none"`, `thinking: {"type": "disabled"}`, `reasoning: {"enabled": false}` and `chat_template_kwargs: {"enable_thinking": false}` in that order, and keeps the first one the service accepts that actually stops the thinking (at most 4 extra tiny requests per run). If thinking cannot be turned off, `max_tokens` is raised to 4096 so the translation still fits. If a model only starts thinking mid-run and a string gets cut off, the limit is raised and that string is resent. Thinking content, including `<think>…</think>` written into the reply, never ends up in a translation. The run log records which parameter was used and whether thinking was detected.
+
+Before translating, the app sends one very short test request. If the endpoint, API key, or model name is wrong, it stops right away and explains why. API errors during translation have cloud-only handling, and every error is written to the run log:
+
+| Error | Handling |
+|---|---|
+| Network drop, timeout, rate limit (HTTP 429), server error (HTTP 5xx) | Resend the same string after a wait, up to Max Retries times (see above). If it still fails, the whole run stops |
+| Invalid API key (401), no credit (402, or 429 `insufficient_quota`), no permission (403), model not found (404) | The whole run stops immediately |
+| The service rejects this one string (HTTP 400 etc.), a content filter blocks it, or the output is cut off at `max_tokens` | Only this string fails. It goes into Failed Items and translation continues with the next string |
+
+When a run stops, everything translated so far is in the cache and files already processed are written back to the modpack. (If it stops during batch translation, nothing has been written to the modpack yet in that run, and Failed Items keeps its previous contents.) Once the problem is fixed, click "繼續" (continue) to resume from the cache. Without the GUI, set `provider: "openai_compatible"` and `remote` in `configs/model.yaml`, then put the API key in the environment variable named by `remote.api_key_env` (or in `.env`).
 
 ### `configs/paths.yaml`
 
@@ -210,14 +281,14 @@ Launch the graphical interface:
 uv run python main.py
 ```
 
-On Windows, users can also double-click the versioned launcher EXE, such as `模組包翻譯器v1.5.5.exe`. It checks that setup has been run, launches `uv run python main.py` in the background, and writes launcher errors to `.runtime/launcher.log`.
+On Windows, users can also double-click the versioned launcher EXE, such as `模組包翻譯器v1.6.0.exe`. It checks that setup has been run, launches `uv run python main.py` in the background, and writes launcher errors to `.runtime/launcher.log`.
 
 On startup, the app checks the latest GitHub Release in the background. If a newer release package is available, it shows an update dialog; if there is no update, it shows nothing. Auto-update downloads the release ZIP, verifies its SHA256 file when present, applies the new source files, removes the old `.venv` and stale local backend runtime files, runs setup again, and then restarts the app.
 
 **Step-by-step workflow:**
 
 1. **Modpack Folder** — Click "瀏覽…" to select your modpack instance directory (the folder containing `mods/`, `config/`, etc.).
-2. **Model Settings** — The normal setup flow already configured the local model server. Only change these fields if you also regenerate the backend setup.
+2. **翻譯模型 (Translation model)** — Shows the model in use. Click "選擇模型…" to switch to or download another model; the base model and LoRA adapter are paired automatically — see [Choosing a translation model](#choosing-a-translation-model).
 3. **Options** — Check "翻譯模組 (.jar)" and/or "翻譯任務書". Set retry count (default: 3).
 4. **Scan** — Click "🔍 掃描模組包". The result panel shows the number of targets and sample strings.
 5. **Translate** — Click "▶ 開始翻譯". The progress bar shows percentage, speed, elapsed time, and ETA.
@@ -232,9 +303,25 @@ On startup, the app checks the latest GitHub Release in the background. If a new
 | **匯出翻譯…** / **匯入翻譯…** (Export / Import) | Pack your translations for friends, or apply a pack a friend sent you — see [Sharing translations](#sharing-translations) |
 | **執行紀錄** (Run log) | Open `outputs/run.log` — see [Run log](#run-log) |
 
+### Choosing a translation model
+
+The "翻譯模型" (Translation model) row in the main window shows the model in use. Click "選擇模型…" (Choose model) to open the model list:
+
+- Hover a model to see its translation quality, speed, recommended GPU memory, and pros and cons.
+- A model marked "（未下載）" (not downloaded) asks whether to download it (base model + LoRA adapter) when you click it. Progress is shown in the dialog; you can cancel, and the next download resumes where it stopped.
+- Select a downloaded model and click "使用此模型" (Use this model), or double-click it, to switch. The base model and LoRA adapter are paired automatically — no files to pick.
+- The translation cache is kept per model. Switching to a model that has never translated anything first shows a reminder: every string that needs translating will be translated from scratch by that model, so a full modpack takes longer. Chinese already written into a modpack is never re-translated, and switching back keeps the other model's cache intact. "匯出翻譯…" / "匯入翻譯…" (export / import) also work on the selected model's cache.
+
+| Model | Quality | Time per string | GPU memory | Best for |
+|---|---|---|---|---|
+| Gemma 4 E4B-it (Q4_K_M, default) | Good | ~0.7–0.9 s | ~3.5 GB (6 GB+ recommended) | Most PCs, smaller GPUs, no dedicated GPU |
+| Gemma 4 12B QAT-it (Q4_0) | Better | ~1.0–1.5 s | ~8 GB (12 GB+ recommended) | 12 GB+ GPUs, more natural translations |
+
+> Measured on an RTX 4070 SUPER at `n_ctx` 2048. Quality was scored against official translations of Minecraft strings neither model was trained on: 12B scores about 8 chrF points higher. On markup-heavy strings 12B leaves about 5% untranslated (listed under failed items for manual correction). A larger `n_ctx` only uses more GPU memory and changes neither speed nor quality; the longest single string tested used about 1,200 tokens including the system prompt, so 2048 is enough.
+
 ### Glossary and custom terms
 
-The app ships **1,945 official Traditional Chinese Minecraft terms**, used at three points so the result stays consistent:
+The app ships **2,241 official Traditional Chinese Minecraft terms** (taken from the official language files of 1.16.2 through the latest release, 26.3; where versions disagree, the newest wins), used at three points so the result stays consistent:
 
 - When the whole source string matches a term, the translation is taken directly without invoking the model. This is the single biggest time saving, and it makes every vanilla name exactly right.
 - For longer sentences, matching terms are appended to the prompt so the model keeps the official wording.
@@ -272,12 +359,12 @@ When a group of friends plays the same modpack, not everyone has to run the tran
 1. **The translator** — Translate as usual, then click "匯出翻譯…" to save a single zip translation pack (the Desktop is suggested) and send it to your friends.
 2. **Everyone else** — Select your own modpack folder, click "匯入翻譯…", and pick that zip (no need to unzip it). The app shows where the pack came from and how many entries it holds; after you confirm, it scans your modpack and writes the translations in.
 
-> **About the base model (~5 GB)**: the first setup run still downloads the base model automatically; that step can't be skipped. If you only import packs from friends and never translate yourself, you can delete the whole model folder once setup has finished — imports keep working:
+> **About the model files**: if you only import packs from friends and never translate yourself, run setup with `--skip-model-download` and no model is downloaded (see [Step 4](#step-4--run-the-backend-setup)). A model you already downloaded can be deleted without affecting imports:
 >
-> - Windows: `%USERPROFILE%\.cache\huggingface\hub\models--unsloth--gemma-4-E4B-it-GGUF` (paste it straight into the File Explorer address bar)
-> - macOS / Linux: `~/.cache/huggingface/hub/models--unsloth--gemma-4-E4B-it-GGUF`
+> - Windows: `models--unsloth--gemma-4-E4B-it-GGUF` (E4B) or `models--google--gemma-4-12B-it-qat-q4_0-gguf` (12B) under `%USERPROFILE%\.cache\huggingface\hub\` (paste the path straight into the File Explorer address bar)
+> - macOS / Linux: the same folders under `~/.cache/huggingface/hub/`
 >
-> Auto-update re-runs setup, which downloads the model again; you can delete it again after the update. If you later want to translate yourself, run setup once more and it will download the model again.
+> Auto-update re-runs setup, which downloads the chosen model again if it is missing; you can delete it again after the update. If you later want to translate yourself, click the model in "選擇模型…" to download it again.
 
 - Importing never starts the translation model and needs no GPU. A PC that has never run a translation can import directly.
 - A pack holds the translation memory (the contents of `outputs/translation_cache.json` and `outputs/manual_translations.json`), not translated files. The importer decides where every string goes from its own modpack, so no file type can be missed and jar file names don't have to match.
@@ -285,7 +372,7 @@ When a group of friends plays the same modpack, not everyone has to run the tran
 - The pack's entries are merged into your local cache — only filling gaps, never replacing existing entries — so your own later runs reuse them too.
 - Strings the pack doesn't cover stay English. After the import, use "失敗項目…" to fill them by hand, or rescan and click "▶ 開始翻譯" to finish them with your local model.
 - A pack contains the whole translation cache of that PC; if it has translated several modpacks, their entries come along too. This doesn't affect the result.
-- Import time is mostly spent rewriting jars; a large modpack of about 500 mods can take 15–20 minutes including the scan and backup — still far faster than translating again.
+- Each jar is rewritten only once. On a modpack of about 370 mods, scanning takes about 10 seconds and writing about 1.5 minutes; the first import also spends time backing up the original files.
 
 ### Run log
 
@@ -298,6 +385,8 @@ When a group of friends plays the same modpack, not everyone has to run the tran
 ```bash
 uv run python scripts/translate_modpack.py --modpack <path> [options]
 ```
+
+The CLI uses the translation model chosen in setup or in the GUI's "選擇模型…".
 
 ### Options
 
@@ -391,6 +480,7 @@ Two things that used to produce broken output are handled while rewriting:
 <project-root>/
 ├── outputs/
 │   ├── translation_cache.json     ← reused on subsequent runs
+│   ├── translation_cache.json.journal ← newest translations not yet merged into the cache; merged on the next run
 │   ├── manual_translations.json   ← manual corrections, applied first on later runs
 │   ├── custom_glossary.json       ← custom terms (written by the GUI's "自訂用語…")
 │   └── run.log                    ← full log of this run, cleared when the app starts
@@ -410,7 +500,8 @@ Nothing under `outputs/` is ever overwritten by auto-update.
 **Q: How do ZIP users update the app?**
 - Open the app. If a newer GitHub Release exists, click **Auto update** in the update dialog.
 - The updater preserves user outputs and backups, but rebuilds `.venv` and the local backend setup to avoid dependency conflicts.
-- Release ZIPs are generated by GitHub Actions from tags such as `v1.5.5`, and only from tags on this repository's `main` branch.
+- Release ZIPs are generated by GitHub Actions from tags such as `v1.6.0`, and only from tags on this repository's `main` branch.
+- The LoRA adapters are not inside the ZIP; each is a separate Release asset, downloaded only for the model you use. Adapters you already downloaded are kept across updates.
 
 **Q: Windows Defender flags the launcher as malware and blocks it.**
 - This is a false positive. The launcher is a small, unsigned executable, and antivirus machine-learning models sometimes flag such files (v1.4.1 was misidentified as `Trojan:Win32/Suschil!rfn`).
@@ -446,8 +537,8 @@ Nothing under `outputs/` is ever overwritten by auto-update.
 - Check `.runtime/llama-server.log` for the real server error.
 
 **Q: Model files are missing.**
-- Verify the LoRA adapter path in the GUI or `configs/model.yaml`.
-- If the base model download fails, download it manually from HuggingFace, set `base_gguf_path` in `configs/model.yaml`, then run setup again.
+- Click "選擇模型…" in the GUI: a model with missing files is marked "（未下載）" (not downloaded); click it to download the base model and LoRA adapter again.
+- If the base model download keeps failing, download it manually from HuggingFace (each model's repo and file name are listed in `src/modpack_translator/model/catalog.py`) and put the file path in `base_gguf_path` in `configs/model.yaml`. The file name must match the chosen model's file name, otherwise it is ignored — that keeps a base model from being paired with the wrong LoRA.
 
 **Q: GPU is not being used / translation is slow.**
 - Run setup again and check the selected backend in `.runtime/backend.json`.
@@ -462,6 +553,7 @@ Nothing under `outputs/` is ever overwritten by auto-update.
   - a dropped clause: output drastically shorter than a multi-clause source is rejected instead of passing every structural check. Measured against 144,580 shipped en→zh pairs, the false-positive rate is 0.022%;
   - no Chinese at all in the output.
 - Line breaks the model adds on its own are removed rather than rejected when the source is a single line; cached entries are repaired in place on reuse.
+- A source string too long for the model's context (`n_ctx`) is translated in pieces split at line breaks, markup, or sentence ends instead; one that cannot be split stays in English without affecting the other strings in the same file.
 - Increase the retry count in the GUI or with `--retry N` on the CLI.
 - Every rejection reason is written to `outputs/run.log`; failed items are additionally collected in `Failed Items/`.
 - The GUI lists failed items after translation so you can fill them in by hand, or export them for an online model and import the result back.
@@ -469,4 +561,4 @@ Nothing under `outputs/` is ever overwritten by auto-update.
 **Q: Where is the translated output?**
 - **Mod JARs**: Translations are injected directly into the mod `.jar` files. Original JARs are backed up to `mods_bak/`.
 - **Quest configs**: A new language file (e.g., `zh_tw.json`) is written next to the English source. Originals are backed up to `quests_bak/`.
-- **Translation cache**: Stored at `outputs/translation_cache.json` for reuse on subsequent runs.
+- **Translation cache**: Stored at `outputs/translation_cache.json` for reuse on subsequent runs. While translating, every finished string is first recorded in the `.journal` file next to it, so nothing is lost if the app is killed; the next run merges it back into the cache.

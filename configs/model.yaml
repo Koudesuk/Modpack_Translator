@@ -1,12 +1,15 @@
 model:
-  # Base model — auto-downloaded from HuggingFace on first run (~5 GB, one-time)
-  # Set base_gguf_path to a local file path to skip the download.
-  base_gguf_path: ""
-  base_hf_repo: "unsloth/gemma-4-E4B-it-GGUF"
-  base_hf_filename: "gemma-4-E4B-it-Q4_K_M.gguf"
+  # 翻譯引擎：local = 本機 llama.cpp 模型（預設）
+  #           openai_compatible = 雲端模型（OpenAI 相容 API，見下方 remote）
+  # 這裡只是預設值：GUI「選擇模型…」選過之後，以 .runtime/selected_model.json 為準。
+  provider: "local"
 
-  # LoRA adapter exported from training (the 66 MB file)
-  lora_gguf_path: "adapter/minecraft_translator_gemma4_e4b_lora.gguf"
+  # 要用哪個基礎模型與 LoRA 適配器，由初始化腳本或 GUI 的「選擇模型…」決定，
+  # 這裡不用設定。可選的模型清單在 src/modpack_translator/model/catalog.py。
+  #
+  # 基礎模型下載失敗時的備案：手動從 HuggingFace 下載 GGUF 後把路徑填在這裡。
+  # 檔名必須與所選模型的檔名完全相同，否則會被忽略。
+  base_gguf_path: ""
   lora_scale: 1.0
 
   n_gpu_layers: -1        # -1 = all layers on GPU; 0 = CPU only
@@ -18,9 +21,28 @@ model:
 
   # Local OpenAI-compatible server backend.
   # setup_windows.bat / setup_unix.sh writes .runtime/backend.json with the
-  # concrete server command for this machine.
+  # inference engine detected for this machine.
   server_url: "http://127.0.0.1:8080/v1"
   server_api_key: "llama.cpp"
   server_model: "local-model"
   auto_start_server: true
   server_ready_timeout: 600
+
+  # 雲端模型（provider 為 openai_compatible 時使用）。建議直接在 GUI「選擇模型…」
+  # 對「雲端模型」按右鍵設定：Endpoint、模型名稱與 API Key 會存進專案根目錄的 .env，
+  # 並蓋過這裡的 base_url、model。API Key 不要寫進這個檔案（會被自動更新覆蓋，
+  # 也可能隨程式碼分享出去）。
+  #
+  # 預設的雲端服務商是 OrcaRouter（provider entry；細節見 src/modpack_translator/model/orcarouter.py）：
+  #   name: "OrcaRouter"   base_url: "https://api.orcarouter.ai/v1"   env_key: "ORCA_KEY"
+  # Endpoint 不強制，可改成任何 OpenAI 相容的服務；OrcaRouter 的 API Key 存在 ORCA_KEY，
+  # 其他 Endpoint 的 API Key 存在 api_key_env 指定的變數。
+  remote:
+    base_url: "https://api.orcarouter.ai/v1"
+    model: ""                                 # 不預設：在 GUI 從推薦清單挑，或自行輸入
+    api_key_env: "MODPACK_TRANSLATOR_API_KEY"
+    timeout: 120
+    max_concurrency: 4                        # 同時送出的請求數（GUI 設定會蓋過）
+    max_retries: 8                            # 暫時性錯誤的重試次數（GUI 設定會蓋過）
+    batch_size: 100                           # 每次請求最多翻幾條；1＝逐條翻譯（GUI 設定會蓋過）
+    rpm: 0                                    # 每分鐘最多請求數，0＝不限（GUI 設定會蓋過）

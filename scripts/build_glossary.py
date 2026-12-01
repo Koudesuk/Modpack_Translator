@@ -9,9 +9,14 @@ assets/glossary/minecraft_zh_tw.json。產物 commit 進 repo，程式執行期�
 而工具本身並不知道使用者的模組包是哪個 MC 版本。為 10 個詞維護 19 份對照表不划算，
 衝突時取較新版本＝現行官方譯名。
 
+版本範圍＝專案支援的版本，再接上 Mojang 官方版本清單裡「比支援範圍更新」的所有正式版
+（例如 1.21.6 … 26.3）。這樣每次重建都會自動跟上最新官方用語，不必手動改清單；
+抓不到版本清單（離線）時只用支援範圍內的版本。
+
 用法：
     uv run python scripts/build_glossary.py
     uv run python scripts/build_glossary.py --versions 1.21.5 1.20.1
+    uv run python scripts/build_glossary.py --no-latest      # 只用支援範圍內的版本
 """
 
 from __future__ import annotations
@@ -32,6 +37,8 @@ LANG_URL = (
     "https://raw.githubusercontent.com/InventivetalentDev/minecraft-assets/"
     "{version}/assets/minecraft/lang/{name}"
 )
+VERSION_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+_USER_AGENT = "Modpack-Translator-GlossaryBuilder/1.0"
 
 # 只收「前綴命中且其後只剩單一段」的鍵，排除旗幟圖樣（block.minecraft.banner.base.black）、
 # 唱片作者（item.minecraft.music_disc_13.desc）、床訊息（block.minecraft.spawn.not_valid）
@@ -73,19 +80,38 @@ _PRIORITY = (
 )
 
 
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
 def supported_versions() -> list[str]:
     """專案宣稱支援的 MC 版本，由舊到新排序。"""
-    def sort_key(version: str) -> tuple[int, ...]:
-        return tuple(int(part) for part in version.split("."))
+    return sorted(MC_PACK_FORMAT, key=_version_key)
 
-    return sorted(MC_PACK_FORMAT, key=sort_key)
+
+def _fetch_json(url: str, timeout: float = 30.0):
+    request = Request(url, headers={"User-Agent": _USER_AGENT})
+    with urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def newer_releases(after: str) -> list[str]:
+    """Mojang 版本清單中比 `after` 更新的正式版，由舊到新。
+
+    用數字比大小而不是用發布日期：26.x 起 Mojang 改成年份版號，數字比較依然正確
+    （26.1 > 1.21.11）。
+    """
+    manifest = _fetch_json(VERSION_MANIFEST_URL)
+    releases = [
+        v["id"] for v in manifest.get("versions", [])
+        if v.get("type") == "release" and all(p.isdigit() for p in v["id"].split("."))
+    ]
+    floor = _version_key(after)
+    return sorted((v for v in releases if _version_key(v) > floor), key=_version_key)
 
 
 def fetch_lang(version: str, name: str, timeout: float = 30.0) -> dict[str, str]:
-    request = Request(LANG_URL.format(version=version, name=name),
-                      headers={"User-Agent": "Modpack-Translator-GlossaryBuilder/1.0"})
-    with urlopen(request, timeout=timeout) as response:
-        data = json.loads(response.read().decode("utf-8"))
+    data = _fetch_json(LANG_URL.format(version=version, name=name), timeout)
     if not isinstance(data, dict):
         raise ValueError(f"{version}/{name} 不是 JSON 物件")
     return data
@@ -136,9 +162,17 @@ def main() -> None:
     parser.add_argument("--versions", nargs="*", default=None,
                         help="要合併的 MC 版本（預設為專案支援的全部版本）")
     parser.add_argument("--output", default=None, help="輸出路徑")
+    parser.add_argument("--no-latest", action="store_true",
+                        help="不要接上比支援範圍更新的 Mojang 正式版")
     args = parser.parse_args()
 
     versions = args.versions or supported_versions()
+    if not args.versions and not args.no_latest:
+        try:
+            versions = versions + newer_releases(versions[-1])
+        except (HTTPError, URLError, ValueError, json.JSONDecodeError) as exc:
+            print(f"  無法取得 Mojang 版本清單，只用支援範圍內的版本（{type(exc).__name__}: {exc}）")
+    print(f"合併版本：{versions[0]} … {versions[-1]}（共 {len(versions)} 個）")
     merged: dict[str, str] = {}
     conflicts = 0
 

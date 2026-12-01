@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import re
-import zipfile
 from pathlib import Path
 from typing import Any
+
+from modpack_translator import run_log
+from modpack_translator.pipeline.jars import read_member
 
 
 # Single-pass regex: matches structural tokens that must be preserved via {N} encoding.
@@ -109,6 +111,33 @@ _GENERIC_UNTRANSLATED_WORDS = {
 }
 
 
+_TIER_RE = re.compile(
+    r"Tier\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)", re.IGNORECASE)
+_NUMBER_WORDS = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten".split())}
+
+
+def tier_abbreviation(source: str) -> str | None:
+    """單獨一個 `Tier 3`／`Tier Five` 的譯文：`T3`／`T5`；不是這種字串就回 None。
+
+    專案慣例（使用者指定）：等級一律寫成 TN，與模型在「T4 獻血祭壇」「方塊增強 T3」
+    這類複合詞裡的寫法一致。譯文沒有中文字，所以驗證規則也得認得它，否則永遠被
+    「譯文裡沒有中文」擋下——產生與驗證共用這一個函式，兩邊才不會各說各話。
+    """
+    text = source.strip()
+    match = _TIER_RE.fullmatch(text)
+    if not match:
+        return None
+    number = match.group(1).lower()
+    return source.replace(text, "T" + _NUMBER_WORDS.get(number, number))
+
+
+def is_unchanged(source: str, target: str) -> bool:
+    """譯文與原文只差空白——模型把原文照抄回來。判定方式與 rejection_reason 的
+    「與原文完全相同」是同一個，兩邊才不會一個說相同、一個說不同。"""
+    return _normalized_translation_value(source) == _normalized_translation_value(target)
+
+
 def is_usable_translation(source: str, target: str) -> bool:
     """譯文能不能用。`rejection_reason` 的布林檢視——規則只有那一份。"""
     return rejection_reason(source, target) is None
@@ -128,13 +157,14 @@ def rejection_reason(source: str, target: str) -> str | None:
         return f"格式引數變多（原文需要 {src_arity} 個、譯文用了 {dst_arity} 個）"
     if not _has_translatable_text(source):
         return None
+    tier = tier_abbreviation(source)
+    if tier is not None and is_unchanged(tier, target):
+        return None                       # 專案慣例 Tier N → TN，見 tier_abbreviation
 
-    src = _normalized_translation_value(source)
-    dst = _normalized_translation_value(target)
-    if not dst:
+    if not _normalized_translation_value(target):
         return "譯文是空的"
     needs_visible_translation = _requires_visible_translation(source)
-    if dst == src:
+    if is_unchanged(source, target):
         return "與原文完全相同（這條需要看得見的中文）" if needs_visible_translation else None
     missing = _missing_required_tokens(source, target)
     if missing:
@@ -950,21 +980,53 @@ def _json_unescape(value: str) -> str:
         return value.replace('\\"', '"')
 
 
+def decode_text(raw: bytes, where: str = "") -> str:
+    """照遊戲的讀法解碼：UTF-8（容許 BOM），不合法的位元組換成 U+FFFD。
+
+    Minecraft 讀語言檔、指南頁用的都是 `InputStreamReader(…, UTF_8)`，壞位元組換成
+    �、整份照樣載入。嚴格解碼則會因為一個字元把整個檔案丟掉——SimpleTomb 的
+    en_us.json 只有一個 Latin-1 的 â，遊戲照樣顯示 51 條英文，我們卻一條都沒翻。
+
+    `where` 有給才記一行警告。只有掃描階段會給：掃描每次執行只走一遍，翻譯階段
+    重讀同一個檔案時就不會重複洗版。
+    """
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        if where:
+            run_log.write(
+                f"[警告] 檔案含不合法的 UTF-8 位元組（第 {exc.start} 位元組），"
+                f"已比照遊戲換成 � 後照常處理：{where}"
+            )
+        return raw.decode("utf-8-sig", errors="replace")
+
+
+def read_text_file(path: Path, where: str = "") -> str:
+    """`Path.read_text` 的寬鬆版：解碼同 `decode_text`，換行照 read_text 的慣例統一成 \\n。
+
+    換行一定要統一：寫回時用的是文字模式，留著 \\r\\n 在 Windows 上會變成 \\r\\r\\n。
+    """
+    text = decode_text(Path(path).read_bytes(), where)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def read_jar_text(source_file: Path, path_in_jar: str) -> str:
-    with zipfile.ZipFile(source_file) as zf:
-        return zf.read(path_in_jar).decode("utf-8-sig")
+    """缺檔丟 KeyError（與 zipfile 相同）；要「缺檔回 None」用 patcher.read_jar_text_or_none。"""
+    raw = read_member(source_file, path_in_jar)
+    if raw is None:
+        raise KeyError(f"There is no item named {path_in_jar!r} in the archive")
+    return decode_text(raw)
 
 
 def jar_member_exists(source_file: Path, path_in_jar: str) -> bool:
-    with zipfile.ZipFile(source_file) as zf:
-        return path_in_jar in zf.namelist()
+    return read_member(source_file, path_in_jar) is not None
 
 
 def read_json_lang(source_file: Path, path_in_jar: str | None) -> dict[str, str]:
     if path_in_jar:
         raw = read_jar_text(source_file, path_in_jar)
     else:
-        raw = source_file.read_text(encoding="utf-8")
+        raw = read_text_file(source_file)
     return parse_json_lang(raw)
 
 
@@ -972,7 +1034,7 @@ def read_legacy_lang(source_file: Path, path_in_jar: str | None) -> dict[str, st
     if path_in_jar:
         raw = read_jar_text(source_file, path_in_jar)
     else:
-        raw = source_file.read_text(encoding="utf-8")
+        raw = read_text_file(source_file)
     return parse_legacy_lang(raw)
 
 
@@ -983,9 +1045,9 @@ def read_snbt_lang(source_file: Path) -> dict[str, str]:
         chapter.016D52CB8F1295E5.title: " &eNew Age"
         quest.001201DAFCC3FAEC.title: "Drink Mayonnaise"
     """
-    return parse_snbt_lang(source_file.read_text(encoding="utf-8"))
+    return parse_snbt_lang(read_text_file(source_file))
 
-    raw = source_file.read_text(encoding="utf-8")
+    raw = read_text_file(source_file)
 
     # Try standard JSON first (Heracles or future formats may use it)
     try:
@@ -1008,12 +1070,11 @@ def read_snbt_lang(source_file: Path) -> dict[str, str]:
 
 def read_bq_lang(source_file: Path) -> dict[str, str]:
     """Parse legacy Better Questing .lang format (key=value per line)."""
-    return parse_legacy_lang(source_file.read_text(encoding="utf-8"))
+    return parse_legacy_lang(read_text_file(source_file))
 
 
 def read_patchouli_page(source_file: Path, path_in_jar: str) -> dict[str, Any]:
-    with zipfile.ZipFile(source_file) as zf:
-        return json.loads(zf.read(path_in_jar).decode("utf-8-sig"))
+    return json.loads(read_jar_text(source_file, path_in_jar))
 
 
 PATCHOULI_TEXT_FIELDS = ("text", "title", "header", "name")
@@ -1238,8 +1299,8 @@ _INLINE_ARRAY_FIELD_RE = re.compile(
 _STRING_LITERAL_RE = re.compile(r'"(?P<value>(?:[^"\\]|\\.)*)"')
 
 
-def read_inline_snbt_text(source_file: Path) -> dict[str, str]:
-    raw = source_file.read_text(encoding="utf-8")
+def read_inline_snbt_text(source_file: Path, where: str = "") -> dict[str, str]:
+    raw = read_text_file(source_file, where)
     result: dict[str, str] = {}
     for idx, (field, _start, _end, value) in enumerate(_iter_inline_snbt_text_matches(raw)):
         if _is_translatable_inline_text(value):

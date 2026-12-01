@@ -22,6 +22,7 @@ quests_bak/
 data_bak/
 data/
 logs/
+.ruff_cache/
 
 # ── IDE / editor settings ─────────────────────────────────────────────────────
 .idea/
@@ -32,3 +33,6 @@ logs/
 *.log
 .env
 .env.*
+
+# ── Others ────────────────────────────────────────────────────────────────────
+tools/

@@ -30,6 +30,8 @@ ASSET_PREFIX = "Modpack_Translator"
 PRESERVE_TOP_LEVEL = {
     ".git",
     ".runtime",
+    # LoRA 適配器不在 release zip 裡，是「選擇模型…」按需下載的；更新時不備份也不動它。
+    "adapter",
     ".venv",
     "venv",
     "env",

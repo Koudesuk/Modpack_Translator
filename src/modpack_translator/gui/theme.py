@@ -303,6 +303,74 @@ QSpinBox::down-arrow:disabled, QSpinBox::down-arrow:off {{
     image: url("{arrow_dn_off}");
 }}
 
+/* 下拉選單（可輸入的也一樣）：外框與輸入框相同，右側按鈕與 spinbox 的上下按鈕同一套 */
+QComboBox {{
+    background-color: {p.surface};
+    border: 1px solid {p.border};
+    border-radius: 8px;
+    padding: 6px 10px;
+    selection-background-color: {p.primary};
+    selection-color: {p.on_accent};
+}}
+QComboBox:hover {{
+    border-color: {p.border_strong};
+}}
+QComboBox:focus, QComboBox:on {{
+    border-color: {p.primary};
+}}
+QComboBox:disabled {{
+    color: {p.text_muted};
+    background-color: {p.surface_alt};
+}}
+QComboBox::drop-down {{
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 22px;
+    background-color: {p.hover};
+    border-left: 1px solid {p.border};
+    border-top-right-radius: 8px;
+    border-bottom-right-radius: 8px;
+}}
+QComboBox::drop-down:hover {{
+    background-color: {p.track};
+}}
+QComboBox::down-arrow {{
+    image: url("{arrow_dn}");
+    width: 10px;
+    height: 10px;
+}}
+QComboBox::down-arrow:disabled {{
+    image: url("{arrow_dn_off}");
+}}
+/* 可輸入的下拉選單裡面那個輸入框：外框已經由 QComboBox 畫了，不要再畫一層 */
+QComboBox QLineEdit, QComboBox QLineEdit:hover, QComboBox QLineEdit:focus {{
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 0;
+}}
+QComboBox QAbstractItemView {{
+    background-color: {p.surface};
+    border: 1px solid {p.border_strong};
+    padding: 4px;
+    outline: none;
+    selection-background-color: {p.primary};
+    selection-color: {p.on_accent};
+}}
+QComboBox QAbstractItemView::item {{
+    /* Windows 11 樣式預設每列 32px、內距再往上加；固定高度，清單才不會鬆散 */
+    padding: 4px 8px;
+    height: 22px;
+    border-radius: 6px;
+}}
+QComboBox QAbstractItemView::item:hover {{
+    background-color: {p.hover};
+}}
+QComboBox QAbstractItemView::item:selected {{
+    background-color: {p.primary};
+    color: {p.on_accent};
+}}
+
 /* ── 按鈕（次級 / 預設）─────────────────────────────────── */
 QPushButton {{
     background-color: {p.surface};
@@ -401,6 +469,27 @@ QTextEdit {{
     padding: 8px;
     selection-background-color: {p.primary};
     selection-color: {p.on_accent};
+}}
+
+/* ── 清單（選擇模型）──────────────────────────────────────── */
+QListWidget {{
+    background-color: {p.surface_alt};
+    border: 1px solid {p.border};
+    border-radius: 10px;
+    padding: 4px;
+    outline: none;
+}}
+QListWidget::item {{
+    padding: 8px 10px;
+    margin: 1px 0;
+    border-radius: 6px;
+}}
+QListWidget::item:hover {{
+    background-color: {p.hover};
+}}
+QListWidget::item:selected {{
+    background-color: {p.primary};
+    color: {p.on_accent};
 }}
 
 /* ── 進度條 ─────────────────────────────────────────────── */

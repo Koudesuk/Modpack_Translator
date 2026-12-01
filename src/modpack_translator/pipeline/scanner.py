@@ -16,6 +16,7 @@ from modpack_translator.pipeline.apoli_power import (
 from modpack_translator.pipeline.citadel_book import extract_citadel_text
 from modpack_translator.pipeline.guide_md import extract_guide_text
 from modpack_translator.pipeline.preprocessor import (
+    decode_text,
     diff_keys,
     loads_relaxed,
     parse_json_lang,
@@ -23,6 +24,7 @@ from modpack_translator.pipeline.preprocessor import (
     parse_snbt_lang,
     read_patchouli_text,
     read_inline_snbt_text,
+    read_text_file,
 )
 from modpack_translator import run_log
 
@@ -54,11 +56,52 @@ def _guide_root(parts: list[str]) -> str | None:
     return "/".join(parts[:3])
 
 
+def _member_where(zf: zipfile.ZipFile, path_in_jar: str) -> str:
+    return f"{Path(zf.filename or '?').name}!{path_in_jar}"
+
+
 def _read_member_text(zf: zipfile.ZipFile, path_in_jar: str) -> str | None:
+    """jar 內的文字檔；沒有這個檔案回 None。壞位元組比照遊戲換成 � 並記一行。"""
     try:
-        return zf.read(path_in_jar).decode("utf-8-sig")
-    except (KeyError, UnicodeDecodeError):
+        raw = zf.read(path_in_jar)
+    except KeyError:
         return None
+    return decode_text(raw, _member_where(zf, path_in_jar))
+
+
+def _read_folder_text(path: Path) -> str | None:
+    """資料夾裡的文字檔；沒有這個檔案回 None，讀不了則記一行再回 None。"""
+    if not path.is_file():
+        return None
+    try:
+        return read_text_file(path, str(path))
+    except OSError as exc:
+        run_log.write(f"[警告] 檔案讀取失敗，已略過：{path}\n           {exc!r}")
+        return None
+
+
+def _guide_translation_path(name: str, read, lang_code: str) -> str | None:
+    """GuideME 頁面的譯文路徑：寫進指南根目錄下的 `_<語言>/`，相對路徑不變。
+
+    `name` 是相對於 jar／資源包根目錄的路徑（`assets/<ns>/…/*.md`），`read(path)` 讀
+    同一個容器裡的檔案、沒有就回 None。不是指南頁、或譯文已經齊全時回 None。
+    jar 與資料夾（KubeJS、資料夾資源包）共用這一份判定，兩邊才不會各自漂移。
+    """
+    if _GUIDE_LANG_DIR_RE.search(name):
+        return None                     # 既有翻譯樹不能當來源
+    root = _guide_root(name.split("/"))
+    if not root:
+        return None
+    head = read(name)
+    if head is None or not _GUIDE_FRONTMATTER_RE.search(head[:400]):
+        return None                     # README 之類的雜訊 .md
+    source_text = extract_guide_text(head)
+    if not source_text:
+        return None
+    target_path = f"{root}/_{lang_code.lower()}/{name[len(root) + 1:]}"
+    existing_raw = read(target_path)
+    existing_text = extract_guide_text(existing_raw) if existing_raw else {}
+    return target_path if diff_keys(source_text, existing_text) else None
 
 
 def _power_namespace(path: Path) -> str:
@@ -270,8 +313,8 @@ class ModpackScanner:
                     if not path.is_file():
                         continue
                     try:
-                        raw = path.read_text(encoding="utf-8-sig")
-                    except (OSError, UnicodeDecodeError) as exc:
+                        raw = read_text_file(path, str(path))
+                    except OSError as exc:
                         run_log.write(f"[警告] 檔案讀取失敗，已略過：{path}\n           {exc!r}")
                         continue
                     target = self._power_target(
@@ -309,9 +352,8 @@ class ModpackScanner:
         if locale_index is None:
             return None
 
-        try:
-            raw = zf.read(name).decode("utf-8-sig")
-        except (KeyError, UnicodeDecodeError):
+        raw = _read_member_text(zf, name)
+        if raw is None:
             return None
         source_text = extract_citadel_text(raw)
         if not source_text:
@@ -354,27 +396,12 @@ class ModpackScanner:
         規則（`guides/<a>/<b>` 為預設佈局，其餘取 `<ns>/<資料夾>`）也已用這些既有
         譯本樹逐一比對過。
         """
-        if _GUIDE_LANG_DIR_RE.search(name):
-            return None                     # 既有翻譯樹不能當來源
-        root = _guide_root(parts)
-        if not root:
-            return None
-        try:
-            head = zf.read(name).decode("utf-8-sig")
-        except (KeyError, UnicodeDecodeError):
-            return None
-        if not _GUIDE_FRONTMATTER_RE.search(head[:400]):
-            return None                     # README 之類的雜訊 .md
-
-        source_text = extract_guide_text(head)
-        if not source_text:
-            return None
-
-        relative = name[len(root) + 1:]
-        target_path = f"{root}/_{lang_code.lower()}/{relative}"
-        existing_raw = _read_member_text(zf, target_path) if target_path in names else None
-        existing_text = extract_guide_text(existing_raw) if existing_raw else {}
-        if not diff_keys(source_text, existing_text):
+        target_path = _guide_translation_path(
+            name,
+            lambda path: _read_member_text(zf, path) if path in names else None,
+            lang_code,
+        )
+        if target_path is None:
             return None
 
         return TranslationTarget(
@@ -430,13 +457,14 @@ class ModpackScanner:
         existing_paths: list[str],
         lang_ext: str,
     ) -> bool:
+        parse = parse_json_lang if lang_ext == "json" else parse_legacy_lang
         try:
-            source_raw = zf.read(source_path).decode("utf-8-sig")
-            source = parse_json_lang(source_raw) if lang_ext == "json" else parse_legacy_lang(source_raw)
-        except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            source_raw = _read_member_text(zf, source_path)
+            source = parse(source_raw) if source_raw is not None else {}
+        except json.JSONDecodeError as exc:
             run_log.write(
                 f"[警告] 語言檔解析失敗，該模組本次不會被翻譯："
-                f"{Path(zf.filename or '?').name}!{source_path}\n           {exc!r}"
+                f"{_member_where(zf, source_path)}\n           {exc!r}"
             )
             return False
         if not source:
@@ -444,11 +472,16 @@ class ModpackScanner:
 
         existing: dict[str, str] = {}
         for path in existing_paths:
-            try:
-                raw = zf.read(path).decode("utf-8-sig")
-                existing.update(parse_json_lang(raw) if lang_ext == "json" else parse_legacy_lang(raw))
-            except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
+            raw = _read_member_text(zf, path)
+            if raw is None:
                 continue
+            try:
+                existing.update(parse(raw))
+            except json.JSONDecodeError as exc:
+                run_log.write(
+                    f"[警告] 既有譯文檔解析失敗，視同沒有譯文、整份重翻："
+                    f"{_member_where(zf, path)}\n           {exc!r}"
+                )
         return bool(diff_keys(source, existing))
 
     def _patchouli_locale_paths(self, parts: list[str], lang_code: str) -> tuple[str, list[str]] | None:
@@ -490,15 +523,14 @@ class ModpackScanner:
         if not source:
             return False
 
-        names = zf.namelist()
         existing: dict[str, str] = {}
         for path in existing_paths:
-            if path not in names:
+            raw = _read_member_text(zf, path)
+            if raw is None:
                 continue
-            try:
-                existing.update(read_patchouli_text(loads_relaxed(zf.read(path).decode("utf-8-sig"))))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                continue
+            page = load_json_or_report(raw, _member_where(zf, path))
+            if page is not None:
+                existing.update(read_patchouli_text(page))
         return bool(diff_keys(source, existing))
 
     # ---------------------------------------------------------- local lang files
@@ -526,8 +558,9 @@ class ModpackScanner:
 
     def _looks_english_like_file(self, path: Path, parser) -> bool:
         try:
-            values = [v.strip() for v in parser(path.read_text(encoding="utf-8")).values() if v.strip()]
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            values = [v.strip() for v in parser(read_text_file(path)).values() if v.strip()]
+        except (OSError, json.JSONDecodeError) as exc:
+            run_log.write(f"[警告] 檔案解析失敗，已略過：{path}\n           {exc!r}")
             return False
         if not values:
             return False
@@ -539,9 +572,19 @@ class ModpackScanner:
 
     def _scan_file_has_pending_text(self, source_file: Path, target_file: Path, parser) -> bool:
         try:
-            source = parser(source_file.read_text(encoding="utf-8"))
-            existing = parser(target_file.read_text(encoding="utf-8")) if target_file.exists() else {}
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            source = parser(read_text_file(source_file, str(source_file)))
+        except (OSError, json.JSONDecodeError) as exc:
+            run_log.write(f"[警告] 檔案解析失敗，已略過：{source_file}\n           {exc!r}")
+            return False
+        try:
+            existing = parser(read_text_file(target_file, str(target_file))) if target_file.exists() else {}
+        except (OSError, json.JSONDecodeError) as exc:
+            # 寫回時會先讀這份既有譯文再合併，壞掉的檔案到時一樣讀不了，所以照舊略過，
+            # 只是不再無聲無息。
+            run_log.write(
+                f"[警告] 既有譯文檔解析失敗，{source_file.name} 本次不會被翻譯："
+                f"{target_file}\n           {exc!r}"
+            )
             return False
         return bool(diff_keys(source, existing))
 
@@ -648,8 +691,9 @@ class ModpackScanner:
             if self._is_ignored_lang_path(source_file):
                 continue
             try:
-                strings = read_inline_snbt_text(source_file)
-            except (OSError, UnicodeDecodeError):
+                strings = read_inline_snbt_text(source_file, str(source_file))
+            except OSError as exc:
+                run_log.write(f"[警告] 檔案讀取失敗，已略過：{source_file}\n           {exc!r}")
                 continue
             if not strings:
                 continue
@@ -683,7 +727,7 @@ class ModpackScanner:
         return targets
 
     def _scan_pack_folder(self, pack: Path, lang_code: str) -> list[TranslationTarget]:
-        """資料夾型資源包：就地寫入語言檔，不必重打包。"""
+        """資料夾型資源包：就地寫入語言檔與指南頁，不必重打包。"""
         targets: list[TranslationTarget] = []
         for lang_dir in sorted(pack.glob("assets/*/lang")):
             if not lang_dir.is_dir():
@@ -693,6 +737,37 @@ class ModpackScanner:
                 lang_dir, namespace, "json_lang", ".json", parse_json_lang, lang_code))
             targets.extend(self._scan_lang_files(
                 lang_dir, namespace, "legacy_lang", ".lang", parse_legacy_lang, lang_code))
+        targets.extend(self._scan_guide_folder(pack, lang_code))
+        return targets
+
+    def _scan_guide_folder(self, pack_root: Path, lang_code: str) -> list[TranslationTarget]:
+        """資料夾裡的 GuideME 指南頁（KubeJS 的 assets、資料夾資源包）。
+
+        整合包作者自己寫的指南（例如 FAQ）就放在這裡；以前只找 jar 裡的頁面，整本
+        漏掉，連失敗清單都不會出現。路徑規則與 jar 完全相同（見
+        `_guide_translation_path`），只差譯文直接寫成資料夾裡的 `_<語言>/` 檔案——
+        同一個資源包裡的譯本，遊戲本來就會一起載入。
+        """
+        if not (pack_root / "assets").is_dir():
+            return []
+        targets: list[TranslationTarget] = []
+        for page in sorted((pack_root / "assets").rglob("*.md")):
+            if not page.is_file():
+                continue
+            name = page.relative_to(pack_root).as_posix()
+            target_path = _guide_translation_path(
+                name, lambda path: _read_folder_text(pack_root / path), lang_code)
+            if target_path is None:
+                continue
+            targets.append(TranslationTarget(
+                source_file=page,
+                path_in_jar=None,
+                mod_id=name.split("/")[1],
+                format="guideme_md",
+                output_mode="in_place",
+                output_lang_code=lang_code,
+                target_file=pack_root / target_path,
+            ))
         return targets
 
     # --------------------------------------------------------------- 光影包
@@ -760,7 +835,7 @@ class ModpackScanner:
         config_dir = modpack_path / "config" / "betterquesting"
         return self._scan_lang_files(config_dir, "betterquesting", "bq_lang", ".lang", parse_legacy_lang, lang_code)
 
-    # --------------------------------------------------------------- KubeJS lang
+    # --------------------------------------------------------------- KubeJS lang／指南
 
     def _scan_kubejs(self, modpack_path: Path, lang_code: str) -> list[TranslationTarget]:
         assets_dir = modpack_path / "kubejs" / "assets"
@@ -771,4 +846,6 @@ class ModpackScanner:
             if lang_dir.is_dir():
                 namespace = lang_dir.parent.name
                 targets.extend(self._scan_lang_files(lang_dir, namespace, "kubejs_json", ".json", parse_json_lang, lang_code))
+        # kubejs/ 本身就是一個資源包（assets/ 在它底下），指南頁的規則與資料夾資源包相同。
+        targets.extend(self._scan_guide_folder(modpack_path / "kubejs", lang_code))
         return targets

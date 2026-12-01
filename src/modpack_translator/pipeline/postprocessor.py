@@ -11,31 +11,32 @@ _PH_RE = re.compile(r"\{(\d+)\}")
 _SOFT_TOKEN_RE = re.compile(r"^[&§][0-9a-fklmnorA-FKLMNOR]$")
 
 
-def process(raw_translation: str, source_text: str, tokens: list[str]) -> tuple[str, bool]:
-    """
-    清理並驗證模型輸出。
+def inspect_output(raw_translation: str, source_text: str, tokens: list[str]) -> tuple[str, str | None]:
+    """清理並驗證模型輸出，回傳 (還原過 token 的模型輸出, 不合格的原因；合格為 None)。
 
     採用分層驗證（tiered validation）：
-    - 硬性 token（格式字串 %1$s、結構佔位符 {key}、\n 等）遺失 → 回傳 False
+    - 硬性 token（格式字串 %1$s、結構佔位符 {key}、\\n 等）遺失 → 不合格
     - 軟性 token（色碼 &b、§c 等）遺失 → 仍接受翻譯（文字正確，只是少色彩標記）
 
-    回傳 (final_text, ok)，ok=False 表示硬性 token 遺失，呼叫端應回退至原文。
+    不合格時也把模型輸出交回去：紀錄檔要看得出模型到底寫了什麼、少了哪個標記，
+    才分得清是模型的問題還是編碼方式的問題。
     """
     text = strip_preamble(raw_translation)
     text = decode(text, tokens)
 
-    # 檢查 decode 後是否仍有越界的 {N}（模型自行生成的錯誤索引）
-    remaining = {int(m.group(1)) for m in _PH_RE.finditer(text)}
-    if remaining - set(range(len(tokens))):
-        return source_text, False
+    # decode 後仍有越界的 {N}：模型自己生出了原文沒有的佔位符
+    extra = sorted({int(m.group(1)) for m in _PH_RE.finditer(text)} - set(range(len(tokens))))
+    if extra:
+        return text, "模型輸出未通過後處理：多了原文沒有的佔位符 " + "、".join(
+            f"{{{i}}}" for i in extra[:4])
 
     # 分層驗證：只有硬性 token 遺失才拒絕翻譯
-    for idx, token in enumerate(tokens):
-        if token not in text:
-            if not _SOFT_TOKEN_RE.match(token):
-                return source_text, False
+    missing = [t for t in tokens if t not in text and not _SOFT_TOKEN_RE.match(t)]
+    if missing:
+        return text, "模型輸出未通過後處理：結構標記遺失 " + "、".join(
+            repr(t) for t in missing[:4])
 
-    return normalize_line_shape(text, source_text), True
+    return normalize_line_shape(text, source_text), None
 
 
 _CJK = "㐀-鿿"

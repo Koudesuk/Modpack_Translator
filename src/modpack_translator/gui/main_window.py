@@ -30,11 +30,18 @@ from PySide6.QtWidgets import (
 # src/modpack_translator/gui/ → 上 4 層到專案根目錄
 _PROJECT_ROOT = Path(__file__).parents[3]
 _APP_ICON_PATH = _PROJECT_ROOT / "assets" / "icon" / "app_icon.png"
+_CONFIG_FILES = (
+    _PROJECT_ROOT / "configs" / "model.yaml",
+    _PROJECT_ROOT / "configs" / "paths.yaml",
+    _PROJECT_ROOT / "configs" / "languages" / "zh_tw.yaml",
+)
 
 from modpack_translator import run_log
-from modpack_translator.config import load_config
+from modpack_translator.config import ModelConfig, load_config
 from modpack_translator.gui.failed_items_dialog import FailedItemsDialog
 from modpack_translator.gui.glossary_dialog import GlossaryDialog
+from modpack_translator.gui.model_dialog import ModelPickerDialog
+from modpack_translator.model import catalog
 from modpack_translator.pipeline.glossary import custom_glossary_path
 from modpack_translator.pipeline.runner import (
     apply_manual_translations,
@@ -107,6 +114,8 @@ class MainWindow(QMainWindow):
         self._current_progress: int = 0
         self._pairs_done: int = 0
         self._translation_cancelled: bool = False
+        self._abort_reason: str = ""            # 雲端模型無法繼續而自動停止的原因
+        self._limit_resume_at: float | None = None  # 碰到雲端使用上限時：可以再繼續的時間
         # 滑動視窗速度計算：(timestamp, cumulative_pairs) 最近 500 筆
         self._speed_samples: deque = deque(maxlen=500)
         self._last_pair_time: float = 0.0
@@ -124,11 +133,7 @@ class MainWindow(QMainWindow):
         self._cfg = None
         cfg_error: Exception | None = None
         try:
-            self._cfg = load_config(
-                _PROJECT_ROOT / "configs" / "model.yaml",
-                _PROJECT_ROOT / "configs" / "paths.yaml",
-                _PROJECT_ROOT / "configs" / "languages" / "zh_tw.yaml",
-            )
+            self._cfg = load_config(*_CONFIG_FILES)
         except Exception as exc:      # 紀錄檔還沒開，先留著，開檔後補寫
             cfg_error = exc
 
@@ -237,40 +242,24 @@ class MainWindow(QMainWindow):
         mgf = QFormLayout(model_group)
         mgf.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
 
-        # LoRA 適配器路徑
-        lora_row = QHBoxLayout()
-        self.lora_edit = QLineEdit()
-        self.lora_edit.setText(
-            self._cfg.model.lora_gguf_path if self._cfg else "adapter/minecraft_translator_gemma4_e4b_lora.gguf"
+        # 翻譯模型：基礎模型與 LoRA 適配器依所選模型自動帶入，不讓使用者自己配對——
+        # 配錯一組，模型一載入就崩潰。
+        model_row = QHBoxLayout()
+        self.model_label = QLabel()
+        self.model_btn = QPushButton("選擇模型…")
+        self.model_btn.clicked.connect(self._open_model_dialog)
+        model_help = _make_help_label(
+            "選擇翻譯用的本機模型，基礎模型與 LoRA 適配器會依選擇自動帶入。\n"
+            "在清單中把滑鼠移到模型上，可查看品質、速度與建議的顯示卡記憶體；\n"
+            "未下載的模型點一下即可下載，下載完成後才能切換使用。\n"
+            "也可以改用「雲端模型」：自備 API Key 與 Endpoint，費用自付\n"
+            "（左鍵啟用、右鍵設定）。"
         )
-        _browse_lora_btn = QPushButton("瀏覽…")
-        _browse_lora_btn.setFixedWidth(80)
-        _browse_lora_btn.clicked.connect(self._browse_gguf)
-        lora_help = _make_help_label(
-            "LoRA 適配器為微調後的模型差異檔（.gguf），提供 Minecraft 翻譯專用能力。\n"
-            "必須與基礎模型搭配使用。"
-        )
-        lora_row.addWidget(self.lora_edit)
-        lora_row.addWidget(_browse_lora_btn)
-        lora_row.addWidget(lora_help)
-        mgf.addRow("LoRA 適配器：", lora_row)
-
-        # 基礎模型路徑（可選）
-        base_row = QHBoxLayout()
-        self.base_gguf_edit = QLineEdit()
-        self.base_gguf_edit.setPlaceholderText("留空自動下載（約 5 GB，僅首次）")
-        self.base_gguf_edit.setText(self._cfg.model.base_gguf_path if self._cfg else "")
-        _browse_base_btn = QPushButton("瀏覽…")
-        _browse_base_btn.setFixedWidth(80)
-        _browse_base_btn.clicked.connect(self._browse_base_gguf)
-        base_help = _make_help_label(
-            "基礎模型 GGUF 檔（約 5 GB）。\n"
-            "留空時程式自動從 HuggingFace 下載並快取，僅首次需要網路連線。"
-        )
-        base_row.addWidget(self.base_gguf_edit)
-        base_row.addWidget(_browse_base_btn)
-        base_row.addWidget(base_help)
-        mgf.addRow("基礎模型：", base_row)
+        model_row.addWidget(self.model_label, stretch=1)
+        model_row.addWidget(self.model_btn)
+        model_row.addWidget(model_help)
+        mgf.addRow("翻譯模型：", model_row)
+        self._refresh_model_label()
 
         # GPU 層數
         gpu_row = QHBoxLayout()
@@ -428,23 +417,78 @@ class MainWindow(QMainWindow):
         if path:
             self.modpack_edit.setText(path)
 
-    def _browse_gguf(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "選擇 LoRA 適配器 GGUF",
-            str(_PROJECT_ROOT / "adapter"),
-            "GGUF Files (*.gguf);;All Files (*)",
-        )
-        if path:
-            self.lora_edit.setText(path)
+    # ------------------------------------------------------------------ 翻譯模型
 
-    def _browse_base_gguf(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "選擇基礎模型 GGUF",
-            str(_PROJECT_ROOT),
-            "GGUF Files (*.gguf);;All Files (*)",
-        )
-        if path:
-            self.base_gguf_edit.setText(path)
+    def _local_base_override(self) -> str:
+        return self._cfg.model.base_gguf_path if self._cfg else ""
+
+    def _refresh_model_label(self):
+        if self._cfg and self._cfg.model.provider != "local":
+            remote = self._cfg.model.remote
+            self.model_label.setText(f"雲端模型：{remote.model or '（尚未設定）'}")
+            self.model_label.setToolTip(
+                f"Endpoint：{remote.base_url or '（尚未設定）'}\n"
+                "使用你自己的 API Key，翻譯費用由你的 API 帳戶支付。"
+            )
+            return
+        profile = catalog.selected_profile()
+        downloaded = catalog.is_downloaded(profile, self._local_base_override())
+        self.model_label.setText(profile.name + ("" if downloaded else "（未下載）"))
+        self.model_label.setToolTip(catalog.describe(profile))
+
+    def _reload_cfg(self):
+        """「選擇模型…」改了選擇或 .env 之後重讀設定：標籤、快取檔路徑都要跟著換。"""
+        try:
+            self._cfg = load_config(*_CONFIG_FILES)
+        except Exception as exc:
+            run_log.exception("重新載入設定檔", exc)
+
+    def _open_model_dialog(self):
+        model_cfg = self._cfg.model if self._cfg else ModelConfig()
+        cache_base = self._cfg.paths.translation_cache_base if self._cfg else None
+        dialog = ModelPickerDialog(model_cfg, cache_base, self)
+        dialog.exec()
+        if dialog.changed or dialog.cloud_saved:
+            self._reload_cfg()
+        self._refresh_model_label()
+        if self._cfg is None:
+            return
+        remote = self._cfg.model.remote
+        if dialog.cloud_saved:
+            # Endpoint 與模型名稱可以記；API Key 不行（run_log 也會遮蔽，這裡根本不碰它）。
+            self._append_log(
+                f"已儲存雲端模型設定：Endpoint {remote.base_url}，模型 {remote.model}，"
+                f"最大並行數 {remote.max_concurrency}，最大重試次數 {remote.max_retries}，"
+                f"每次請求最多 {remote.batch_size} 條，每分鐘最多請求數 {remote.rpm or '不限'}"
+                "（API Key 只存在 .env，不寫入紀錄）"
+            )
+        if dialog.changed:
+            name = (catalog.selected_profile().name if self._cfg.model.provider == "local"
+                    else f"雲端模型 {remote.model}（{remote.base_url}）")
+            self._append_log(f"已切換翻譯模型：{name}")
+
+    def _model_log_rows(self, cfg) -> list[tuple[str, object]]:
+        if cfg.model.provider != "local":
+            remote = cfg.model.remote
+            return [
+                ("翻譯引擎", "雲端模型（OpenAI 相容 API）"),
+                ("Endpoint", remote.base_url),
+                ("模型名稱", remote.model),
+                ("最大並行數", remote.max_concurrency),
+                ("最大重試次數", remote.max_retries),
+                ("每次請求最多條數", f"{remote.batch_size}（1＝逐條翻譯）"),
+                ("每分鐘最多請求數", remote.rpm or "不限"),
+                ("連線逾時", f"{remote.timeout:g} 秒"),
+            ]
+        profile = catalog.selected_profile()
+        base = catalog.base_model_file(profile, cfg.model.base_gguf_path)
+        return [
+            ("翻譯模型", profile.name),
+            ("基礎模型", base or "（未下載）"),
+            ("LoRA", f"{profile.lora_file}（scale {cfg.model.lora_scale}）"),
+            ("服務位址", cfg.model.server_url),
+            ("GPU 層數", cfg.model.n_gpu_layers),
+        ]
 
     # ------------------------------------------------------------------ 複製
 
@@ -465,11 +509,11 @@ class MainWindow(QMainWindow):
 
     def _show_log(self, text: str):
         """寫進畫面的「掃描結果」面板，同時留進執行紀錄檔。"""
-        self.log_edit.setPlainText(text)
+        self.log_edit.setPlainText(run_log.redact(text))
         run_log.write(text)
 
     def _append_log(self, text: str):
-        self.log_edit.append(text)
+        self.log_edit.append(run_log.redact(text))     # 面板內容可以一鍵複製，一樣不能有 API Key
         run_log.write(text)
 
     # ------------------------------------------------------------------ 主題 / 樣式
@@ -564,23 +608,19 @@ class MainWindow(QMainWindow):
 
     def _build_cfg(self):
         try:
-            cfg = load_config(
-                _PROJECT_ROOT / "configs" / "model.yaml",
-                _PROJECT_ROOT / "configs" / "paths.yaml",
-                _PROJECT_ROOT / "configs" / "languages" / "zh_tw.yaml",
-            )
+            cfg = load_config(*_CONFIG_FILES)
         except Exception as exc:
             QMessageBox.critical(self, "設定檔錯誤", f"無法載入設定檔：\n{exc}")
             return None
 
-        cfg.model.lora_gguf_path = self.lora_edit.text().strip() or cfg.model.lora_gguf_path
-        cfg.model.base_gguf_path = self.base_gguf_edit.text().strip()
-        cfg.model.n_gpu_layers   = self.gpu_layers_spin.value()
+        cfg.model.n_gpu_layers = self.gpu_layers_spin.value()
         cfg.paths.create_output_dirs()
         return cfg
 
     def _set_busy(self, busy: bool):
         self.scan_btn.setEnabled(not busy)
+        # 翻譯途中換模型沒有意義：這一輪的模型服務已經啟動了。
+        self.model_btn.setEnabled(not busy)
         # 翻譯途中快取檔隨時在被改寫，匯出／匯入都可能讀到半份。
         self.export_btn.setEnabled(not busy)
         self.import_btn.setEnabled(not busy)
@@ -793,6 +833,9 @@ class MainWindow(QMainWindow):
             self,
             "已匯出翻譯包",
             f"已匯出 {count:,} 條譯文：\n{dest}\n\n"
+            f"內容是「{catalog.selected_profile().name if cfg.model.provider == 'local' else cfg.model.remote.model}」"
+            "翻的譯文與你的手動補譯；"
+            "要匯出其他模型翻的譯文，先在「選擇模型…」切換過去再匯出。\n\n"
             "把這個檔案傳給朋友。對方在翻譯器選好自己的模組包資料夾後，"
             "按「匯入翻譯…」選這個檔案即可——不需要解壓縮，也不用重跑翻譯。",
         )
@@ -875,12 +918,17 @@ class MainWindow(QMainWindow):
             return
 
         offline = self._import_mode
-        lora_path = Path(cfg.model.lora_gguf_path)
-        if not lora_path.is_absolute():
-            lora_path = _PROJECT_ROOT / lora_path
-        if not offline and not lora_path.exists():
-            QMessageBox.warning(self, "找不到 LoRA 適配器",
-                                f"找不到 LoRA 適配器 GGUF：\n{lora_path}")
+        profile = catalog.selected_profile()
+        if (
+            not offline
+            and cfg.model.provider == "local"
+            and not catalog.is_downloaded(profile, cfg.model.base_gguf_path)
+        ):
+            QMessageBox.warning(
+                self, "模型尚未下載",
+                f"所選的翻譯模型「{profile.name}」還沒下載。\n"
+                "請按「選擇模型…」下載完成後再開始翻譯。",
+            )
             return
 
         modpack_path = Path(self.modpack_edit.text().strip()).resolve()
@@ -904,6 +952,8 @@ class MainWindow(QMainWindow):
         self._current_progress = 0
         self._pairs_done = 0
         self._translation_cancelled = False
+        self._abort_reason = ""
+        self._limit_resume_at = None
         self._speed_samples.clear()
         self._last_pair_time = time.monotonic()
         self.stats_label.setText("速度：— 句/秒  |  已用時間：00:00:00  |  預計剩餘：—")
@@ -932,10 +982,7 @@ class MainWindow(QMainWindow):
                 ("預估字串", f"{self._scan_total_pairs:,}"),
                 ("重試次數", self.retry_spin.value()),
                 ("目標語言", cfg.language.code),
-                ("基礎模型", cfg.model.base_gguf_path or cfg.model.base_hf_filename),
-                ("LoRA", f"{cfg.model.lora_gguf_path or '（無）'}（scale {cfg.model.lora_scale}）"),
-                ("服務位址", cfg.model.server_url),
-                ("GPU 層數", cfg.model.n_gpu_layers),
+                *self._model_log_rows(cfg),
                 ("context / max_tokens", f"{cfg.model.n_ctx} / {cfg.model.max_tokens}"),
                 ("temperature / repeat_penalty",
                  f"{cfg.model.temperature} / {cfg.model.repeat_penalty}"),
@@ -947,6 +994,8 @@ class MainWindow(QMainWindow):
         self._translate_worker.pair_progress.connect(self._on_pair_progress)
         self._translate_worker.finished.connect(self._on_translate_finished)
         self._translate_worker.error.connect(self._on_error)
+        self._translate_worker.aborted.connect(self._on_translate_aborted)
+        self._translate_worker.limit_reached.connect(self._on_limit_reached)
         self._translate_worker.start()
 
     def _on_translate_progress(self, current: int, total: int, mod_id: str, pairs_done: int):
@@ -961,6 +1010,33 @@ class MainWindow(QMainWindow):
         self._speed_samples.append((now, pairs_done))
         # 進度條以字串對數平滑推進；clamp 防止估算差異造成超出 maximum
         self.progress_bar.setValue(min(pairs_done, self.progress_bar.maximum()))
+
+    def _on_translate_aborted(self, reason: str):
+        """雲端模型無法繼續（worker 已停下）。之後的 finished 照「已中止」處理，再說明原因。"""
+        self._translation_cancelled = True
+        self._abort_reason = reason
+
+    def _on_limit_reached(self, reason: str, resume_at: float):
+        """雲端服務的使用上限到了（worker 已停下）。之後的 finished 或 error 改成提醒何時能繼續。"""
+        self._translation_cancelled = True
+        self._abort_reason = reason
+        self._limit_resume_at = resume_at
+
+    def _show_limit_notice(self) -> None:
+        """使用上限不是錯誤：講清楚已翻好的都在、幾點可以再繼續。"""
+        left = max(0, int(self._limit_resume_at - time.time()))
+        hours, minutes = divmod((left + 59) // 60, 60)
+        wait = f"{hours} 小時 {minutes} 分鐘" if hours else f"{minutes} 分鐘"
+        resume = datetime.fromtimestamp(self._limit_resume_at)
+        QApplication.alert(self)        # 使用者多半不在電腦前：視窗不在前景時閃爍工作列
+        QMessageBox.information(
+            self, "已達雲端模型的使用上限",
+            "翻譯已暫停：雲端服務的使用上限到了（例如每日或每分鐘的請求數），這不是錯誤。\n\n"
+            f"約在 {resume:%m/%d %H:%M}（{wait}後）可以繼續：到時再按「開始翻譯」，"
+            "會從快取接著翻，已翻好的不會重送。\n\n"
+            "這次已翻好的部分都存在快取裡，不會遺失。\n\n"
+            f"服務的回應：{run_log.redact(self._abort_reason)}",
+        )
 
     def _on_translate_finished(self, translated: int, cached: int, fallback: int,
                                failed_files: int, failed_items=None):
@@ -982,6 +1058,10 @@ class MainWindow(QMainWindow):
             self.translate_btn.setText("↩  已停止，繼續？")
             self._set_tone(self.translate_btn, "warning")
             summary_lines.append(f"{action}已中止")
+            if self._limit_resume_at is not None:
+                summary_lines.append(f"  ⏸ 已達雲端模型的使用上限，已暫停：{self._abort_reason}")
+            elif self._abort_reason:
+                summary_lines.append(f"  ⚠ 雲端模型無法繼續，已自動停止：{self._abort_reason}")
         else:
             self.progress_bar.setValue(self.progress_bar.maximum())
             self._set_accent("green")
@@ -1010,11 +1090,22 @@ class MainWindow(QMainWindow):
             summary_lines.append(
                 "  可按「失敗項目…」手動補譯，或重新掃描後按「開始翻譯」用本機模型補齊。"
             )
-        self.log_edit.setPlainText(existing + "\n" + "\n".join(summary_lines))
+        self.log_edit.setPlainText(existing + "\n" + run_log.redact("\n".join(summary_lines)))
         self.log_edit.moveCursor(QTextCursor.MoveOperation.End)
         run_log.write("\n".join(summary_lines[2:]))     # 略過空行與分隔線
 
         self._refresh_failed_button()
+
+        if self._limit_resume_at is not None:
+            self._show_limit_notice()
+        elif self._abort_reason:
+            QMessageBox.warning(
+                self, "雲端模型無法繼續，已停止翻譯",
+                run_log.redact(self._abort_reason) + "\n\n"
+                "已翻好的部分都存在快取裡，已經處理完的檔案也已寫回模組包。排除問題後"
+                "（例如更新 API Key、儲值、等網路恢復）再按「繼續」，會從快取接著翻。\n"
+                "每次錯誤的詳細內容記在執行紀錄（run.log）裡。",
+            )
 
         # 匯入時不主動彈補譯視窗：剩下的多半是匯出者自己也留英文的條目，
         # 朋友只是想套用翻譯，要補的話按鈕還在。
@@ -1096,8 +1187,12 @@ class MainWindow(QMainWindow):
         self.progress_bar.setVisible(False)
         self.stats_label.setVisible(False)
         self._set_busy(False)
+        if self._limit_resume_at is not None:
+            # 一開始的連線測試就碰到使用上限：不是錯誤，改成提醒何時能繼續。
+            self._show_limit_notice()
+            return
         run_log.write(f"[錯誤] {msg}")
-        QMessageBox.critical(self, "錯誤", msg)
+        QMessageBox.critical(self, "錯誤", run_log.redact(msg))
 
     # ------------------------------------------------------------------ 強制停止
 
