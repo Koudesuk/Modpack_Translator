@@ -30,7 +30,7 @@ from urllib.request import Request, urlopen
 from modpack_translator import run_log
 from modpack_translator.config import ModelConfig
 from modpack_translator.model import catalog
-from modpack_translator.model.backend import engine_info, load_backend, server_command
+from modpack_translator.model.backend import engine_info, gpu_layers, load_backend, server_command
 
 _PROJECT_ROOT = Path(__file__).parents[3]
 _SERVER_LOG = _PROJECT_ROOT / ".runtime" / "llama-server.log"
@@ -143,9 +143,9 @@ def local_server_command(
             f"所選的翻譯模型「{profile.name}」缺少{missing}。\n"
             "請在主視窗按「選擇模型…」下載，或重新執行 setup_windows.bat / setup_unix.sh。"
         )
-    kind, executable, gpu_layers = engine
+    kind, executable, _ = engine
     return _as_command(server_command(
-        kind, executable, gpu_layers, base, profile.lora_path,
+        kind, executable, gpu_layers(runtime), base, profile.lora_path,
         n_ctx=n_ctx or cfg.n_ctx,
         lora_scale=cfg.lora_scale,
         server_url=server_url,

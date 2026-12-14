@@ -12,7 +12,7 @@ model:
   base_gguf_path: ""
   lora_scale: 1.0
 
-  n_gpu_layers: -1        # -1 = all layers on GPU; 0 = CPU only
+  n_gpu_layers: -1        # Default written by setup (-1 = all layers on GPU; 0 = CPU only); "GPU 層數" in the GUI overrides it
   n_ctx: 2048
   max_tokens: 512
   temperature: 0.05

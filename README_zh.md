@@ -1,4 +1,4 @@
-# Minecraft模組包翻譯器 v1.6.0
+# Minecraft模組包翻譯器 v1.6.1
 
 **Language / 語言：** [English](README.md) | 繁體中文
 
@@ -11,6 +11,14 @@
 自動將 Minecraft 模組包從英文（`en_us`）翻譯為繁體中文（`zh_tw`）的工具，涵蓋語言檔、任務書與遊戲內指南書，底層使用 GGUF 格式的微調模型搭配 LoRA 適配器。提供圖形化介面（GUI）與命令列介面（CLI）。
 
 ---
+
+## v1.6.1 更新內容
+
+| 修正 | 說明 |
+|---|---|
+| **「GPU 層數」改了就生效** | 以前主視窗的 GPU 層數改了也沒用，模型服務一律使用初始化時寫入的值。現在下次開始翻譯就生效，不必重新執行初始化腳本，自動更新後也會保留。顯示卡記憶體放不下模型時（例如在較小的顯示卡上跑 12B），可以調低，讓其餘的層改由 CPU 計算。裝的是 CPU 後端時，這個欄位會是灰色、固定為 0 |
+| **初始化視窗不再一閃就關** | 以前雙擊 `setup_windows.bat`，跑完視窗馬上關閉，看不到「初始化完成」，也看不到錯誤訊息。現在會停下來，按任意鍵才關閉。在命令提示字元裡執行或自動更新時照舊 |
+| **OrcaRouter 登入帶上本程式的身分** | 「使用 OrcaRouter 登入」會一併送出本程式向 OrcaRouter 登記的 App ID |
 
 ## v1.6.0 更新內容
 
@@ -124,7 +132,7 @@ cuDNN **不需要**安裝。
 setup_windows.bat
 ```
 
-初始化完成後，Windows 會在專案資料夾建立版本化 launcher，例如 `模組包翻譯器v1.6.0.exe`。之後直接雙擊它即可啟動程式，不需要開終端機手動輸入命令。若 launcher 遺失，請重新執行 setup，或手動建立：
+初始化完成後，Windows 會在專案資料夾建立版本化 launcher，例如 `模組包翻譯器v1.6.1.exe`。之後直接雙擊它即可啟動程式，不需要開終端機手動輸入命令。若 launcher 遺失，請重新執行 setup，或手動建立：
 
 ```bat
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_windows_launcher.ps1
@@ -177,7 +185,7 @@ setup_windows.bat --skip-model-download
 
 程式會透過 OpenAI-compatible 本機 HTTP API 呼叫模型。若您自行啟動相容 server，也可以設定 `LLAMA_SERVER_URL`，例如 `http://127.0.0.1:8080/v1`。
 
-翻譯模型用 GUI 的「選擇模型…」切換即可，不必重新初始化；`configs/model.yaml` 的 context size（`n_ctx`）在每次啟動模型服務時讀取，改完重新開始翻譯就生效。GPU 層數或後端類型改變時，才需要重新執行初始化腳本，讓 `.runtime/backend.json` 重新產生。
+翻譯模型用 GUI 的「選擇模型…」切換即可，不必重新初始化；`configs/model.yaml` 的 context size（`n_ctx`）在每次啟動模型服務時讀取，改完重新開始翻譯就生效。主視窗的「GPU 層數」也一樣：顯示卡記憶體放不下模型時調低，下次翻譯就只把這麼多層放上 GPU。只有後端類型改變時，才需要重新執行初始化腳本，讓 `.runtime/backend.json` 重新產生。
 
 ---
 
@@ -190,7 +198,7 @@ model:
   provider: "local"      # local = 本機模型；openai_compatible = 雲端模型（GUI 選過後以 GUI 為準）
   base_gguf_path: ""     # 下載失敗時的備案：手動下載的基礎模型路徑（檔名須與所選模型相同）
   lora_scale: 1.0
-  n_gpu_layers: -1       # -1 = 全部卸載至 GPU，0 = 僅 CPU
+  n_gpu_layers: -1       # 初始化時寫入的預設值（-1 = 全部卸載至 GPU，0 = 僅 CPU）；GUI 的「GPU 層數」優先
   n_ctx: 2048
   max_tokens: 512
   temperature: 0.05
@@ -283,7 +291,7 @@ paths:
 uv run python main.py
 ```
 
-Windows 使用者也可以直接雙擊版本化 launcher，例如 `模組包翻譯器v1.6.0.exe`；它會先檢查是否已完成 setup，再在背景執行 `uv run python main.py`，launcher 錯誤會寫到 `.runtime/launcher.log`。
+Windows 使用者也可以直接雙擊版本化 launcher，例如 `模組包翻譯器v1.6.1.exe`；它會先檢查是否已完成 setup，再在背景執行 `uv run python main.py`，launcher 錯誤會寫到 `.runtime/launcher.log`。
 
 啟動時，程式會在背景檢查最新 GitHub Release。有新版 release package 時才顯示更新視窗；沒有更新時不顯示任何訊息。自動更新會下載 release ZIP，若有 SHA256 檔會先驗證，接著套用新版原始碼、移除舊 `.venv` 與過期的本機後端 runtime 檔案、重新執行 setup，完成後再啟動新版程式。
 
@@ -502,7 +510,7 @@ CLI 跑的是與 GUI 完全相同的流程：
 **Q：ZIP 使用者要怎麼更新？**
 - 開啟程式即可。如果 GitHub Release 有新版，更新視窗會出現，按 **自動更新**。
 - updater 會保留使用者輸出與備份，但會重建 `.venv` 和本機後端設定，避免依賴衝突。
-- Release ZIP 由 GitHub Actions 根據 `v1.6.0` 這類 tag 自動產生，且只接受本倉庫 `main` 分支上的 tag。
+- Release ZIP 由 GitHub Actions 根據 `v1.6.1` 這類 tag 自動產生，且只接受本倉庫 `main` 分支上的 tag。
 - LoRA 適配器不包在 ZIP 裡，而是 Release 的獨立附件，用到哪個模型才下載哪個；更新時已經下載的適配器會保留，不會重新下載。
 
 **Q：Windows Defender 說 launcher 是病毒，擋著不讓執行。**
@@ -544,7 +552,7 @@ CLI 跑的是與 GUI 完全相同的流程：
 
 **Q：GPU 沒有被使用 / 翻譯速度很慢。**
 - 重新執行初始化，並檢查 `.runtime/backend.json` 內選到的後端。
-- 初始化前確認 `configs/model.yaml` 的 `n_gpu_layers` 設為 `-1`（全部層卸載至 GPU）。
+- 確認主視窗的「GPU 層數」是 `-1`（全部層卸載至 GPU）。若它是灰色的 0，表示裝的是 CPU 後端，請重新執行初始化腳本改用顯示卡。
 - AMD 加速使用 AMD 官方預編譯的 `llama.cpp` binary，支援範圍以 Windows/Linux 為主。
 
 **Q：部分字串回退為英文。**

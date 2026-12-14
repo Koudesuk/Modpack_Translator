@@ -1,4 +1,4 @@
-# Minecraft Modpack Translator v1.6.0
+# Minecraft Modpack Translator v1.6.1
 
 **Language / 語言：** English | [繁體中文](README_zh.md)
 
@@ -11,6 +11,14 @@
 A tool that automatically translates Minecraft modpacks from English (`en_us`) to Traditional Chinese (`zh_tw`) — language files, quest books, and in-game guidebooks — using a fine-tuned GGUF model with LoRA adaptation. Supports both a graphical user interface and a command-line interface.
 
 ---
+
+## What's New in v1.6.1
+
+| Fix | Description |
+|---|---|
+| **"GPU 層數" (GPU layers) now takes effect** | The GPU layer count in the main window used to be ignored: the model server always used the value written at setup. It now applies from the next translation run without re-running setup, and is kept across auto-updates. When a model doesn't fit in GPU memory (e.g. 12B on a smaller GPU), lower it so the remaining layers run on the CPU. With the CPU backend installed, the control is greyed out at 0 |
+| **The setup window stays open** | Double-clicking `setup_windows.bat` used to close the window the moment setup ended, so neither "初始化完成" nor any error could be read. The window now waits for a key press. Running it from a command prompt, or through auto-update, works as before |
+| **OrcaRouter sign-in identifies the app** | "使用 OrcaRouter 登入" now sends this app's registered OrcaRouter App ID with the sign-in request |
 
 ## What's New in v1.6.0
 
@@ -122,7 +130,7 @@ Users do not need to install Python separately. To switch models later you don't
 setup_windows.bat
 ```
 
-After setup, Windows builds a versioned launcher such as `模組包翻譯器v1.6.0.exe` in the project folder. Double-click it to start the app without opening a terminal. If the launcher is missing, run setup again or build it manually:
+After setup, Windows builds a versioned launcher such as `模組包翻譯器v1.6.1.exe` in the project folder. Double-click it to start the app without opening a terminal. If the launcher is missing, run setup again or build it manually:
 
 ```bat
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_windows_launcher.ps1
@@ -175,7 +183,7 @@ setup_windows.bat --skip-model-download
 
 The application talks to the model through an OpenAI-compatible local HTTP API. You can also start your own compatible server and set `LLAMA_SERVER_URL`, for example `http://127.0.0.1:8080/v1`.
 
-Switch the translation model with "選擇模型…" in the GUI — no setup re-run needed. The context size (`n_ctx`) in `configs/model.yaml` is read each time the model server starts, so a change takes effect on the next translation run. Only a GPU layer count or backend type change requires re-running setup so `.runtime/backend.json` is regenerated.
+Switch the translation model with "選擇模型…" in the GUI — no setup re-run needed. The context size (`n_ctx`) in `configs/model.yaml` is read each time the model server starts, so a change takes effect on the next translation run. The same goes for "GPU 層數" (GPU layers) in the main window: lower it when the model doesn't fit in GPU memory, and the next run puts only that many layers on the GPU. Only a backend type change requires re-running setup so `.runtime/backend.json` is regenerated.
 
 ---
 
@@ -188,7 +196,7 @@ model:
   provider: "local"      # local = on-device model; openai_compatible = cloud model (a choice made in the GUI takes precedence)
   base_gguf_path: ""     # Fallback if the download fails: a manually downloaded base model (file name must match the chosen model)
   lora_scale: 1.0
-  n_gpu_layers: -1       # -1 = all GPU, 0 = CPU only
+  n_gpu_layers: -1       # Default written by setup (-1 = all GPU, 0 = CPU only); "GPU 層數" in the GUI overrides it
   n_ctx: 2048
   max_tokens: 512
   temperature: 0.05
@@ -281,7 +289,7 @@ Launch the graphical interface:
 uv run python main.py
 ```
 
-On Windows, users can also double-click the versioned launcher EXE, such as `模組包翻譯器v1.6.0.exe`. It checks that setup has been run, launches `uv run python main.py` in the background, and writes launcher errors to `.runtime/launcher.log`.
+On Windows, users can also double-click the versioned launcher EXE, such as `模組包翻譯器v1.6.1.exe`. It checks that setup has been run, launches `uv run python main.py` in the background, and writes launcher errors to `.runtime/launcher.log`.
 
 On startup, the app checks the latest GitHub Release in the background. If a newer release package is available, it shows an update dialog; if there is no update, it shows nothing. Auto-update downloads the release ZIP, verifies its SHA256 file when present, applies the new source files, removes the old `.venv` and stale local backend runtime files, runs setup again, and then restarts the app.
 
@@ -500,7 +508,7 @@ Nothing under `outputs/` is ever overwritten by auto-update.
 **Q: How do ZIP users update the app?**
 - Open the app. If a newer GitHub Release exists, click **Auto update** in the update dialog.
 - The updater preserves user outputs and backups, but rebuilds `.venv` and the local backend setup to avoid dependency conflicts.
-- Release ZIPs are generated by GitHub Actions from tags such as `v1.6.0`, and only from tags on this repository's `main` branch.
+- Release ZIPs are generated by GitHub Actions from tags such as `v1.6.1`, and only from tags on this repository's `main` branch.
 - The LoRA adapters are not inside the ZIP; each is a separate Release asset, downloaded only for the model you use. Adapters you already downloaded are kept across updates.
 
 **Q: Windows Defender flags the launcher as malware and blocks it.**
@@ -542,7 +550,7 @@ Nothing under `outputs/` is ever overwritten by auto-update.
 
 **Q: GPU is not being used / translation is slow.**
 - Run setup again and check the selected backend in `.runtime/backend.json`.
-- Make sure `n_gpu_layers` is set to `-1` in `configs/model.yaml` before running setup.
+- Make sure "GPU 層數" (GPU layers) in the main window is `-1` (all layers on the GPU). If it is greyed out at 0, the CPU backend is installed: run setup again to switch to the GPU.
 - AMD acceleration uses AMD's prebuilt `llama.cpp` binaries on supported Windows/Linux systems.
 
 **Q: Some strings fall back to English.**

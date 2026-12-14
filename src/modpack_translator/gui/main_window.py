@@ -42,6 +42,7 @@ from modpack_translator.gui.failed_items_dialog import FailedItemsDialog
 from modpack_translator.gui.glossary_dialog import GlossaryDialog
 from modpack_translator.gui.model_dialog import ModelPickerDialog
 from modpack_translator.model import catalog
+from modpack_translator.model.backend import gpu_layers, is_cpu_backend, load_backend
 from modpack_translator.pipeline.glossary import custom_glossary_path
 from modpack_translator.pipeline.runner import (
     apply_manual_translations,
@@ -65,6 +66,27 @@ def _make_help_label(tooltip_text: str) -> QPushButton:
     btn.setCursor(Qt.CursorShape.WhatsThisCursor)
     btn.setToolTip(tooltip_text)
     return btn
+
+
+_GPU_LAYERS_HELP = (
+    "指定卸載至 GPU 的模型層數。\n"
+    "-1 = 全部卸載至 GPU（最快）\n"
+    " 0 = 僅使用 CPU（最慢）\n"
+    "顯示卡記憶體不夠、模型服務啟動失敗時可以調低，讓部分層改由 CPU 計算。\n"
+    "下次開始翻譯時生效，不必重新執行初始化腳本。"
+)
+_CPU_BACKEND_HELP = (
+    "目前安裝的是 CPU 後端，不使用顯示卡，GPU 層數固定為 0。\n"
+    "要改用顯示卡，請重新執行初始化腳本（setup_windows.bat 或 setup_unix.sh）。"
+)
+
+
+def _installed_backend() -> dict:
+    """這台電腦的 backend.json；壞掉時當成還沒初始化——開始翻譯時翻譯器會講清楚怎麼修。"""
+    try:
+        return load_backend()
+    except RuntimeError:
+        return {}
 
 
 _FMT_NAME_MAP: dict[str, str] = {
@@ -261,18 +283,18 @@ class MainWindow(QMainWindow):
         mgf.addRow("翻譯模型：", model_row)
         self._refresh_model_label()
 
-        # GPU 層數
+        # GPU 層數：顯示這次啟動模型服務實際會用的值，一改就存（見 backend.gpu_layers）。
+        # 先設好初值才接上存檔，沒動過就不留紀錄，仍跟著初始化腳本的設定走。
+        runtime = _installed_backend()
+        cpu_only = is_cpu_backend(runtime)
         gpu_row = QHBoxLayout()
         self.gpu_layers_spin = QSpinBox()
         self.gpu_layers_spin.setRange(-1, 200)
-        self.gpu_layers_spin.setValue(self._cfg.model.n_gpu_layers if self._cfg else -1)
+        self.gpu_layers_spin.setValue(gpu_layers(runtime, self._cfg.model.n_gpu_layers if self._cfg else -1))
         self.gpu_layers_spin.setFixedWidth(70)
-        gpu_help = _make_help_label(
-            "指定卸載至 GPU 的模型層數。\n"
-            "-1 = 全部卸載至 GPU（最快）\n"
-            " 0 = 僅使用 CPU（最慢但相容性最高）\n"
-            "修改後請重新執行初始化腳本，讓本機模型服務設定生效。"
-        )
+        self.gpu_layers_spin.setEnabled(not cpu_only)
+        self.gpu_layers_spin.valueChanged.connect(catalog.save_gpu_layers)
+        gpu_help = _make_help_label(_CPU_BACKEND_HELP if cpu_only else _GPU_LAYERS_HELP)
         gpu_row.addWidget(self.gpu_layers_spin)
         gpu_row.addWidget(QLabel("  （−1 = 全 GPU，0 = 僅 CPU）"))
         gpu_row.addWidget(gpu_help)

@@ -1,8 +1,8 @@
 """本機推理後端：`.runtime/backend.json` 的讀寫，以及組出 llama.cpp 服務的啟動指令。
 
-backend.json 只記「這台電腦用哪種引擎、執行檔在哪、GPU 放幾層」——這些是初始化
-腳本偵測硬體後才知道的事。要載入哪個模型則在啟動當下依 catalog 的選擇組出指令，
-所以在 GUI 換模型不必重跑初始化腳本。
+backend.json 只記「這台電腦用哪種引擎、執行檔在哪、GPU 預設放幾層」——這些是初始化
+腳本偵測硬體後才知道的事。要載入哪個模型、GPU 實際放幾層（GUI 的設定）則在啟動當下
+組出指令，所以在 GUI 換模型、改 GPU 層數都不必重跑初始化腳本。
 
 只用標準函式庫（scripts/setup_backend.py 也會 import）。
 """
@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from modpack_translator.model.catalog import RUNTIME_DIR
+from modpack_translator.model.catalog import RUNTIME_DIR, selected_gpu_layers
 
 BACKEND_JSON = RUNTIME_DIR / "backend.json"
 
@@ -77,6 +77,23 @@ def engine_info(backend: dict) -> tuple[str, str, int] | None:
         layers = int(_flag_value(command, "-ngl", "--n-gpu-layers") or 0)
         return ENGINE_BINARY, command[0], -1 if layers >= 99 else layers
     return None
+
+
+def is_cpu_backend(backend: dict) -> bool:
+    """裝的是純 CPU 版 llama-server：沒有 GPU 可放，GPU 層數設多少都沒有意義。"""
+    return backend.get("backend") == "cpu"
+
+
+def gpu_layers(backend: dict, default: int = -1) -> int:
+    """這次啟動模型服務要放上 GPU 的層數。
+
+    GUI「GPU 層數」的設定優先；沒設定過就用初始化腳本寫進 backend.json 的值（還沒初始化
+    就用 default）。CPU 後端固定 0。
+    """
+    if is_cpu_backend(backend):
+        return 0
+    engine = engine_info(backend)
+    return selected_gpu_layers(engine[2] if engine else default)
 
 
 def host_port(server_url: str) -> tuple[str, int]:

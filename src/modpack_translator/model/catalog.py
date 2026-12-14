@@ -141,7 +141,7 @@ def _read_selection() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _update_selection(**changes: str) -> None:
+def _update_selection(**changes: object) -> None:
     """只改指定的欄位：初始化腳本存本機模型時，不能順手把「用雲端模型」的選擇洗掉。"""
     data = {**_read_selection(), **changes}
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
@@ -176,6 +176,20 @@ def save_selected_provider(provider: str) -> None:
 
 def selected_profile() -> ModelProfile:
     return get_profile(selected_model_id())
+
+
+def selected_gpu_layers(default: int) -> int:
+    """GUI「GPU 層數」的設定；沒設定過（或紀錄壞掉）回 default。
+
+    跟模型的選擇存在同一個檔、不存 backend.json：自動更新會刪掉 backend.json 再重跑
+    初始化，存在那裡一更新就被洗回預設。
+    """
+    value = _read_selection().get("gpu_layers")
+    return value if type(value) is int else default
+
+
+def save_gpu_layers(layers: int) -> None:
+    _update_selection(gpu_layers=int(layers))
 
 
 # ---------------------------------------------------------------- 翻譯快取歸屬

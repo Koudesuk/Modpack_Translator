@@ -39,10 +39,10 @@ KEY_ENV = "ORCA_KEY"
 REF = "ref_43a2c289f37ca6d89d99"
 REFERRAL_URL = f"https://www.orcarouter.ai/ref/{REF}"
 # ref 只把「透過登入流程新註冊」的使用者算給本專案；之後的用量要算進合作夥伴報表，
-# 需要 OrcaRouter 發的 app identity。拿到後填在這裡（不是秘密，跟 OAuth client_id 一樣
-# 隨程式發布），並在合作夥伴後台登記回呼網址 http://127.0.0.1/cb——主機與路徑必須
-# 完全相同，只有 port 可以不同（RFC 8252 §7.3）。留空＝不送，同意畫面顯示「未驗證」。
-APP_ID = ""
+# 靠的是 OrcaRouter 發的 app identity（不是秘密，跟 OAuth client_id 一樣隨程式發布）。
+# 合作夥伴後台登記的回呼網址是 http://127.0.0.1/cb——主機與路徑必須完全相同，
+# 只有 port 可以不同（RFC 8252 §7.3）。
+APP_ID = "app_d2053abf56d8f544c03b"
 AUTH_URL = "https://www.orcarouter.ai/auth"
 KEY_EXCHANGE_URL = "https://api.orcarouter.ai/api/v1/auth/keys"
 CALLBACK_PATH = "/cb"
@@ -223,7 +223,7 @@ def login(
 
 
 def auth_url(port: int, challenge: str, state: str, app_name: str) -> str:
-    """授權頁網址，參數照 OrcaRouter 開源計畫的設定流程；有 APP_ID 時一併帶上。"""
+    """授權頁網址，參數照 OrcaRouter 開源計畫的設定流程。"""
     params = {
         "callback_url": f"http://127.0.0.1:{port}{CALLBACK_PATH}",
         "code_challenge": challenge,
@@ -231,9 +231,8 @@ def auth_url(port: int, challenge: str, state: str, app_name: str) -> str:
         "state": state,
         "app_name": app_name,
         "ref": REF,
+        "app_id": APP_ID,
     }
-    if APP_ID:
-        params["app_id"] = APP_ID
     return AUTH_URL + "?" + urlencode(params)
 
 
